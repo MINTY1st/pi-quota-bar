@@ -1,0 +1,3 @@
+{
+  "verifyScripts": ["timeout 300 node scripts/verify.mjs run"]
+}

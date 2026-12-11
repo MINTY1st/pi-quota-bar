@@ -1,0 +1,169 @@
+// Pi への配線。セッションの開始で Pi Web に当て、残量の表示を出し、/quota を受ける
+import type { Collector } from "./core/collector.ts";
+import type { QuotaConfig } from "./core/config.ts";
+import type { FileAccess } from "./core/files.ts";
+import type { HostContext, QuotaHost } from "./core/host.ts";
+import { redact } from "./core/safety.ts";
+import type { HostAccess } from "./providers/adapter.ts";
+import { prepareStatusLine, statusLineCommand } from "./providers/claude-code.ts";
+import type { StatusLineResult } from "./providers/claude-code.ts";
+import { syncPiWeb } from "./pi-web/auto.ts";
+import type { SyncResult } from "./pi-web/auto.ts";
+import { locatePiWeb, notFoundLines, patchPiWeb } from "./pi-web/sync.ts";
+import { renderReport, summaryLine } from "./view/summary.ts";
+import { buildWire } from "./view/wire.ts";
+
+export interface ExtensionOptions {
+	files: FileAccess;
+	loadConfig(): { config: QuotaConfig; problems: string[] };
+	now(): number;
+	/** process.env。statusLine のコマンドを書き込む */
+	environment: Record<string, string | undefined>;
+	cwd: string;
+	/** Pi Web は自分のパッケージの置き場を作業ディレクトリにして動く。そこが Pi Web なら当てる */
+	piWebDirectory: string | undefined;
+	execPath: string;
+	sinkPath: string;
+	names: Record<string, string>;
+	collector(): Collector;
+	timers: { setTimeout(callback: () => void, milliseconds: number): unknown; clearTimeout(handle: unknown): void };
+}
+
+const STATUS_KEY = "quota-bar";
+const TURN_END_DELAY_MS = 1500;
+const USAGE = "Usage: /quota [refresh|web apply|web remove|web status]\n  (no argument)  show the remaining quota\n  refresh        fetch now, then show\n  web …          add, remove or check the ring script in Pi Web";
+const DISABLED = "pi-quota-bar is disabled in its config (enabled: false).";
+
+interface Session {
+	options: ExtensionOptions;
+	config: QuotaConfig;
+	problems: string[];
+	statusLine: StatusLineResult;
+	mode: "wire" | "summary" | "none";
+	context: HostContext | undefined;
+	lastStatus: string | undefined | null;
+	unsubscribe: (() => void) | undefined;
+	turnTimer: unknown;
+	webFailure: string | undefined;
+	warned: Set<string>;
+}
+
+function hostAccessOf(context: HostContext): HostAccess {
+	const registry = context.modelRegistry;
+	return {
+		hasProvider: (id) => registry?.getProvider?.(id) !== undefined,
+		apiKey: async (id) => registry?.getApiKeyForProvider?.(id),
+	};
+}
+
+function statusText(session: Session): string | undefined {
+	const { config, options } = session;
+	const snapshot = options.collector().snapshot();
+	if (session.mode === "wire") return buildWire(snapshot, config, options.names);
+	return session.mode === "summary" ? summaryLine(snapshot, config, options.names, options.now()) : undefined;
+}
+
+function render(session: Session): void {
+	const text = statusText(session);
+	if (session.context === undefined || text === session.lastStatus) return;
+	session.lastStatus = text;
+	session.context.ui.setStatus(STATUS_KEY, text);
+}
+
+function onSessionStart(session: Session, context: HostContext): void {
+	if (!context.hasUI) return;
+	session.context = context;
+	const notify = (message: string, type: "info" | "warning") => context.ui.notify(message, type);
+	const result: SyncResult = syncPiWeb({ files: session.options.files, piWebDirectory: session.options.piWebDirectory, config: session.config, notify, warned: session.warned });
+	session.webFailure = result === "failed" ? "Pi Web: could not add the ring script; the status line shows a summary instead (try /quota web apply)" : undefined;
+	session.mode = result === "ready" ? "wire" : session.config.statusText ? "summary" : "none";
+	const collector = session.options.collector();
+	collector.setHost(hostAccessOf(context));
+	session.unsubscribe?.();
+	session.unsubscribe = collector.subscribe(() => render(session));
+	render(session);
+	void collector.refresh();
+}
+
+function onTurnEnd(session: Session, context: HostContext): void {
+	if (!context.hasUI || session.unsubscribe === undefined) return;
+	session.context = context;
+	const { timers } = session.options;
+	timers.clearTimeout(session.turnTimer);
+	// Claude Code は応答の約 1 秒後に statusLine を実行するので、その後に読む
+	const handle = timers.setTimeout(() => void session.options.collector().refresh(), TURN_END_DELAY_MS);
+	(handle as { unref?: () => void } | undefined)?.unref?.();
+	session.turnTimer = handle;
+}
+
+function onShutdown(session: Session, context: HostContext): void {
+	session.unsubscribe?.();
+	session.unsubscribe = undefined;
+	session.options.timers.clearTimeout(session.turnTimer);
+	try {
+		context.ui.setStatus(STATUS_KEY, undefined);
+	} catch {
+		// 閉じる途中で画面がもう無いことがある
+	}
+	session.context = undefined;
+}
+
+function statusLineNote(session: Session): string[] {
+	const command = statusLineCommand(session.options.execPath, session.options.sinkPath);
+	const hint = `To collect it, run the sink from your own status line command: ${command}`;
+	if (session.statusLine === "foreign") return [`Claude Code: PI_CLAUDE_CODE_STATUS_LINE_COMMAND already runs another command, so Claude Code usage is not collected. ${hint}`];
+	if (session.statusLine === "inherit") return [`Claude Code: PI_CLAUDE_CODE_STATUS_LINE_INHERIT is on, so your own status line is kept and Claude Code usage is not collected. ${hint}`];
+	if (session.statusLine === "unsafe-path") return ["Claude Code: the path of node or of the sink has characters that a shell interprets, so the status line was not set. Set PI_CLAUDE_CODE_STATUS_LINE_COMMAND yourself."];
+	return [];
+}
+
+function report(session: Session): string {
+	const collector = session.options.collector();
+	const notes = [...session.problems, ...statusLineNote(session), ...(session.webFailure === undefined ? [] : [session.webFailure])];
+	return renderReport({ snapshot: collector.snapshot(), config: session.config, names: session.options.names, unavailable: collector.unavailable(), notes, now: session.options.now() });
+}
+
+function webCommand(session: Session, action: "apply" | "remove" | "status"): { text: string; ok: boolean } {
+	const { options } = session;
+	const piWeb = locatePiWeb({ environment: options.environment, cwd: options.cwd, execPath: options.execPath, files: options.files, includeCwd: true });
+	if (typeof piWeb !== "string") return { text: notFoundLines(piWeb).join("\n"), ok: false };
+	try {
+		const result = patchPiWeb(piWeb, action, { files: options.files });
+		return { text: result.lines.join("\n"), ok: result.exitCode === 0 };
+	} catch (error) {
+		return { text: `Could not write to Pi Web (${String((error as { code?: unknown }).code ?? "UNKNOWN")}).`, ok: false };
+	}
+}
+
+async function handleCommand(session: Session, argumentText: string, context: HostContext): Promise<void> {
+	const words = argumentText.trim().split(/\s+/).filter(Boolean);
+	const key = words.join(" ");
+	if (key === "" || key === "refresh") {
+		if (key === "refresh") await session.options.collector().refresh({ force: true });
+		context.ui.notify(report(session), "info");
+		return;
+	}
+	if (words[0] === "web" && words.length === 2 && ["apply", "remove", "status"].includes(words[1]!)) {
+		const result = webCommand(session, words[1] as "apply" | "remove" | "status");
+		context.ui.notify(redact(result.text), result.ok ? "info" : "warning");
+		return;
+	}
+	context.ui.notify(USAGE, "info");
+}
+
+export function createExtension(options: ExtensionOptions): (host: QuotaHost) => void {
+	return (host) => {
+		const { config, problems } = options.loadConfig();
+		const description = "Show the remaining usage quota of Claude Code, Gemini App and Antigravity";
+		if (!config.enabled) {
+			host.registerCommand("quota", { description, handler: async (_argumentText, context) => context.ui.notify(DISABLED, "info") });
+			return;
+		}
+		const statusLine = prepareStatusLine(options.environment, { config, execPath: options.execPath, sinkPath: options.sinkPath });
+		const session: Session = { options, config, problems, statusLine, mode: "none", context: undefined, lastStatus: null, unsubscribe: undefined, turnTimer: undefined, webFailure: undefined, warned: new Set() };
+		host.on("session_start", (_event, context) => onSessionStart(session, context));
+		host.on("turn_end", (_event, context) => onTurnEnd(session, context));
+		host.on("session_shutdown", (_event, context) => onShutdown(session, context));
+		host.registerCommand("quota", { description, handler: (argumentText, context) => handleCommand(session, argumentText, context) });
+	};
+}

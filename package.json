@@ -1,0 +1,46 @@
+{
+  "name": "@minty1st/pi-quota-bar",
+  "version": "0.1.0",
+  "description": "Pi extension. Shows the remaining usage quota of Claude Code, Gemini App and Antigravity as rings in the Pi Web status bar, and as one line in the terminal.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MINTY1st/pi-quota-bar.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "pi-web",
+    "quota",
+    "usage",
+    "rate-limit"
+  ],
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "check": "tsc --noEmit -p .",
+    "verify": "node scripts/verify.mjs run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3"
+  },
+  "engines": {
+    "node": ">=24.21.0"
+  }
+}

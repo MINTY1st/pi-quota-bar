@@ -1,0 +1,518 @@
+// Pi Web の画面に足す、残量のリングのスクリプト。
+// 下の関数はブラウザーで動く。buildBarScript が関数の中身をそのまま文字にして並べるので、
+// それぞれの関数は、ここに並ぶ関数と SETTINGS のほかは、モジュールの外のものを使わない（import も置かない）。
+// 時間と枠の名前の整形は、/quota の本文（view/summary.ts）も同じ関数を使う。
+
+export type Lang = "en" | "ja";
+export interface BarWindow {
+	kind: string;
+	scope: string | undefined;
+	percent: number | null;
+	resetSec: number | null;
+}
+export interface BarProvider {
+	id: string;
+	name: string;
+	status: string;
+	fetchedAtSec: number | null;
+	errorCode: string | null;
+	windows: BarWindow[];
+}
+export interface BarModel {
+	lang: Lang;
+	ring: "lowest" | "first";
+	staleSec: number;
+	providers: BarProvider[];
+}
+
+const MESSAGES = {
+	en: {
+		kinds: { "5h": "5h", d: "Day", wk: "Week", mo: "Month" } as Record<string, string>,
+		other: "Other",
+		justNow: "just now",
+		ago: { m: "{n}m ago", h: "{n}h ago", d: "{n}d ago" } as Record<string, string>,
+		underMinute: "<1m",
+		minutes: "{m}m",
+		hours: "{h}h {m}m",
+		days: "{d}d {h}h",
+		left: "{name}: {p}% left",
+		noData: "{name}: no data",
+		reset: "reset",
+		pending: "No data yet. It appears after the next response.",
+		failed: "Could not refresh ({code}).",
+		empty: "No limits reported.",
+	},
+	ja: {
+		kinds: { "5h": "5時間", d: "日", wk: "週", mo: "月" } as Record<string, string>,
+		other: "その他",
+		justNow: "たった今",
+		ago: { m: "{n}分前", h: "{n}時間前", d: "{n}日前" } as Record<string, string>,
+		underMinute: "1分未満",
+		minutes: "{m}分",
+		hours: "{h}時間{m}分",
+		days: "{d}日{h}時間",
+		left: "{name}: 残り {p}%",
+		noData: "{name}: データなし",
+		reset: "リセット済み",
+		pending: "まだデータがありません。次の応答の後に表示されます",
+		failed: "更新できませんでした（{code}）",
+		empty: "上限の情報がありません",
+	},
+};
+
+export const SETTINGS = {
+	messages: MESSAGES,
+	maxLength: 2000,
+	maxItems: 8,
+	/** 自作の幾何図形（14×14、線だけ）。各社のロゴやロゴに似せた図形は使わない。差し替えるときはこの表だけを変える */
+	icons: {
+		"claude-code": { color: "var(--ansi-yellow, #d7a65a)", paths: ["M2.5 4L6 7L2.5 10", "M7.5 10.5H11.5"] },
+		"gemini-app": { color: "var(--ansi-blue, #6ea8fe)", paths: ["M1.8 7A3.2 3.2 0 1 0 8.2 7A3.2 3.2 0 1 0 1.8 7", "M5.8 7A3.2 3.2 0 1 0 12.2 7A3.2 3.2 0 1 0 5.8 7"] },
+		antigravity: { color: "var(--ansi-magenta, #c586c0)", paths: ["M7 9V2.5", "M4.2 5.2L7 2.5L9.8 5.2", "M3.5 11.5H10.5"] },
+		generic: { color: "var(--text-muted, #a9a9b2)", paths: ["M2.5 9.5A4.5 4.5 0 0 1 11.5 9.5", "M7 9.5L9.2 6"] },
+	} as Record<string, { color: string; paths: string[] }>,
+	radius: 12,
+	styleId: "pi-quota-bar-style",
+	popoverId: "pi-quota-bar-popover",
+	ringSelector: ".pi-quota-bar [data-qb-provider]",
+	closeDelayMs: 150,
+	scanDelayMs: 50,
+	refreshMs: 30000,
+	popoverWidth: 320,
+	css: [
+		".extension-status-item[data-pi-quota-bar] > :not(.pi-quota-bar) { display: none }",
+		".extension-status-item[data-pi-quota-bar] { display: inline-flex; align-items: center; padding: 0 }",
+		".pi-quota-bar .qb-pill { display: inline-flex; gap: 2px; align-items: center }",
+		".pi-quota-bar .qb-ring { display: inline-flex; padding: 1px; margin: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; line-height: 0 }",
+		".pi-quota-bar .qb-ring:hover, .pi-quota-bar .qb-ring[aria-expanded=true] { background: var(--bg-hover, #2e2e2e) }",
+		".pi-quota-bar .qb-ring[data-qb-stale='1'] { opacity: .55 }",
+		".pi-quota-bar circle { fill: none; stroke-width: 2.5; stroke-linecap: round }",
+		".pi-quota-bar .qb-track { stroke: var(--border, #454545) }",
+		"[data-qb-level=ok] .qb-arc, .qb-row[data-qb-level=ok] .qb-fill { stroke: var(--text-muted, #a9a9b2); background: var(--text-muted, #a9a9b2) }",
+		"[data-qb-level=warn] .qb-arc, .qb-row[data-qb-level=warn] .qb-fill { stroke: var(--ansi-yellow, #d7a65a); background: var(--ansi-yellow, #d7a65a) }",
+		"[data-qb-level=crit] .qb-arc, .qb-row[data-qb-level=crit] .qb-fill { stroke: var(--ansi-red, #e06c75); background: var(--ansi-red, #e06c75) }",
+		".qb-glyph { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }",
+		"#pi-quota-bar-popover { position: fixed; z-index: 2147483100; box-sizing: border-box; padding: 10px 12px; background: var(--bg-panel, #222); border: 1px solid var(--border, #454545); border-radius: 10px; color: var(--text, #e8e8e8); font: 12px/1.5 var(--font-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; box-shadow: 0 12px 32px rgba(0,0,0,.45) }",
+		"#pi-quota-bar-popover .qb-pop-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px }",
+		"#pi-quota-bar-popover .qb-pop-title { display: inline-flex; gap: 6px; align-items: center; font-weight: 600 }",
+		"#pi-quota-bar-popover .qb-pop-age, #pi-quota-bar-popover .qb-reset, #pi-quota-bar-popover .qb-pop-note { color: var(--text-muted, #a9a9b2) }",
+		"#pi-quota-bar-popover .qb-row { display: grid; grid-template-columns: 1fr auto 96px auto; gap: 8px; align-items: center }",
+		"#pi-quota-bar-popover .qb-pct { text-align: right }",
+		"#pi-quota-bar-popover .qb-meter { display: block; height: 4px; border-radius: 2px; background: var(--border, #454545); overflow: hidden }",
+		"#pi-quota-bar-popover .qb-fill { display: block; height: 100% }",
+		"#pi-quota-bar-popover .qb-row[data-qb-state=reset] .qb-pct, #pi-quota-bar-popover .qb-row[data-qb-state=reset] .qb-meter { opacity: .5 }",
+		"#pi-quota-bar-popover .qb-pop-note { margin-top: 6px }",
+	],
+};
+
+export function messagesOf(lang: string): typeof MESSAGES.en {
+	return lang === "ja" ? SETTINGS.messages.ja : SETTINGS.messages.en;
+}
+
+export function escapeHtml(text: string): string {
+	return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+export function formatAgo(milliseconds: number, lang: string): string {
+	const messages = messagesOf(lang);
+	const minutes = Math.floor(milliseconds / 60000);
+	if (!(minutes >= 1)) return messages.justNow;
+	if (minutes < 60) return messages.ago.m.replace("{n}", String(minutes));
+	if (minutes < 1440) return messages.ago.h.replace("{n}", String(Math.floor(minutes / 60)));
+	return messages.ago.d.replace("{n}", String(Math.floor(minutes / 1440)));
+}
+
+export function formatRemaining(milliseconds: number, lang: string): string {
+	const messages = messagesOf(lang);
+	const minutes = Math.floor(milliseconds / 60000);
+	if (!(minutes >= 1)) return messages.underMinute;
+	if (minutes < 60) return messages.minutes.replace("{m}", String(minutes));
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return messages.hours.replace("{h}", String(hours)).replace("{m}", String(minutes % 60));
+	return messages.days.replace("{d}", String(Math.floor(hours / 24))).replace("{h}", String(hours % 24));
+}
+
+export function windowLabel(window: Pick<BarWindow, "kind" | "scope">, lang: string): string {
+	const messages = messagesOf(lang);
+	const base = messages.kinds[window.kind];
+	if (base === undefined) return window.scope || messages.other;
+	return window.scope ? `${window.scope} ${base}` : base;
+}
+
+/** head の 1 語を読む。知らないキーは読み飛ばす */
+export function readHead(model: BarModel, token: string): void {
+	const pair = token.split("=");
+	if (pair[0] === "lang" && (pair[1] === "en" || pair[1] === "ja")) model.lang = pair[1];
+	if (pair[0] === "ring" && (pair[1] === "lowest" || pair[1] === "first")) model.ring = pair[1];
+	if (pair[0] === "stale" && /^[0-9]{1,6}$/.test(pair[1] || "")) model.staleSec = Number(pair[1]);
+}
+
+export function readWindow(token: string): BarWindow | undefined {
+	const match = /^(5h|d|wk|mo|x)(?::([A-Za-z0-9._/-]{1,24}))?=([0-9]{1,3}|-)(?:@([0-9]{1,12}))?$/.exec(token);
+	if (!match) return undefined;
+	const percent = match[3] === "-" ? null : Number(match[3]);
+	if (percent !== null && percent > 100) return undefined;
+	return { kind: match[1], scope: match[2] || undefined, percent, resetSec: match[4] ? Number(match[4]) : null };
+}
+
+/** プロバイダの n=・s=・t=・e= の語。形に合わない値は読み飛ばす */
+export function readField(provider: BarProvider, key: string, value: string): void {
+	if (key === "n=" && /^[A-Za-z0-9._/-]{1,24}$/.test(value)) provider.name = value;
+	if (key === "s=" && /^(ok|pending|error)$/.test(value)) provider.status = value;
+	if (key === "t=" && /^[0-9]{1,12}$/.test(value)) provider.fetchedAtSec = Number(value);
+	if (key === "e=" && /^[A-Z0-9_]{2,40}$/.test(value)) provider.errorCode = value;
+}
+
+/** プロバイダの 1 語を読む。知らない語は読み飛ばす */
+export function readToken(provider: BarProvider, token: string): void {
+	const window = readWindow(token);
+	if (!window) readField(provider, token.slice(0, 2), token.slice(2));
+	else if (provider.windows.length < SETTINGS.maxItems) provider.windows.push(window);
+}
+
+export function readSegment(segment: string): BarProvider | undefined {
+	const tokens = segment.split(" ");
+	const id = tokens[0] || "";
+	if (!/^[a-z][a-z0-9-]{1,23}$/.test(id)) return undefined;
+	const provider: BarProvider = { id, name: id, status: "pending", fetchedAtSec: null, errorCode: null, windows: [] };
+	for (const token of tokens.slice(1)) readToken(provider, token);
+	return provider;
+}
+
+/** ステータスの文字列を読む。形に合わなければ undefined（その項目に手を付けない） */
+export function parseWire(text: string): BarModel | undefined {
+	if (typeof text !== "string" || text.length > SETTINGS.maxLength || !/^[A-Za-z0-9 ._:/@=|-]+$/.test(text)) return undefined;
+	const normalized = text.replace(/ +/g, " ").trim();
+	if (normalized.indexOf("qb1 ") !== 0) return undefined;
+	const parts = normalized.split(" | ");
+	const model: BarModel = { lang: "en", ring: "lowest", staleSec: 1800, providers: [] };
+	for (const token of parts[0].split(" ").slice(1)) readHead(model, token);
+	for (const segment of parts.slice(1)) {
+		const provider = readSegment(segment);
+		if (provider && model.providers.length < SETTINGS.maxItems) model.providers.push(provider);
+	}
+	return model;
+}
+
+
+export interface Ring {
+	percent: number | null;
+	level: "ok" | "warn" | "crit" | "none";
+	stale: boolean;
+}
+
+/** 0〜100 の整数。数でなければ null（style と表示に入れる値はここを通す） */
+export function clampPercent(value: unknown): number | null {
+	if (typeof value !== "number" || !isFinite(value)) return null;
+	return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+export function levelOf(percent: number | null): Ring["level"] {
+	if (percent === null) return "none";
+	if (percent <= 10) return "crit";
+	return percent <= 25 ? "warn" : "ok";
+}
+
+/** 切り替わりの時刻を過ぎた枠は、観測の後に切り替わっていて値が当てにならない */
+export function isPastReset(window: BarWindow, now: number): boolean {
+	return window.resetSec !== null && window.resetSec * 1000 <= now;
+}
+
+export function ringOf(provider: BarProvider, model: BarModel, now: number): Ring {
+	const candidates = provider.windows.filter((window) => clampPercent(window.percent) !== null && !isPastReset(window, now)).map((window) => clampPercent(window.percent) as number);
+	let percent: number | null = null;
+	if (candidates.length > 0) percent = model.ring === "first" ? candidates[0] : Math.min.apply(null, candidates);
+	const fetched = provider.fetchedAtSec;
+	const stale = provider.status !== "ok" || fetched === null || now - fetched * 1000 > model.staleSec * 1000;
+	return { percent, level: levelOf(percent), stale };
+}
+
+export function iconKeyOf(id: string): string {
+	return Object.prototype.hasOwnProperty.call(SETTINGS.icons, id) && id !== "generic" ? id : "generic";
+}
+
+export function glyphSvg(id: string): string {
+	const key = iconKeyOf(id);
+	const paths = SETTINGS.icons[key].paths.map((path) => `<path d="${escapeHtml(path)}"/>`).join("");
+	return `<g class="qb-glyph" data-qb-icon="${key}">${paths}</g>`;
+}
+
+export function ringSvg(provider: BarProvider, ring: Ring): string {
+	const circumference = 2 * Math.PI * SETTINGS.radius;
+	const track = '<circle class="qb-track" cx="14" cy="14" r="12"/>';
+	const length = ((circumference * (ring.percent || 0)) / 100).toFixed(2);
+	const arc = ring.percent ? `<circle class="qb-arc" cx="14" cy="14" r="12" stroke-dasharray="${length} ${circumference.toFixed(2)}" transform="rotate(-90 14 14)"/>` : "";
+	const glyph = glyphSvg(provider.id).replace('class="qb-glyph"', 'class="qb-glyph" transform="translate(7 7)"');
+	return `<svg viewBox="0 0 28 28" width="26" height="26" aria-hidden="true" focusable="false">${track}${arc}${glyph}</svg>`;
+}
+
+export function ringLabel(provider: BarProvider, ring: Ring, lang: string): string {
+	const messages = messagesOf(lang);
+	const template = ring.percent === null ? messages.noData : messages.left;
+	return template.replace("{name}", provider.name).replace("{p}", String(ring.percent));
+}
+
+export function barHtml(model: BarModel, now: number): string {
+	const buttons = model.providers.map((provider) => {
+		const ring = ringOf(provider, model, now);
+		const attributes = `type="button" class="qb-ring" data-qb-provider="${escapeHtml(provider.id)}" data-qb-level="${ring.level}" data-qb-stale="${ring.stale ? "1" : "0"}" aria-label="${escapeHtml(ringLabel(provider, ring, model.lang))}" aria-expanded="false"`;
+		return `<button ${attributes}>${ringSvg(provider, ring)}</button>`;
+	});
+	// title="" は、祖先の .extension-status-line の title（ワイヤ文字列）がツールチップに出るのを止める
+	return `<span class="qb-pill" title="">${buttons.join("")}</span>`;
+}
+
+export function rowHtml(window: BarWindow, lang: string, now: number): string {
+	const percent = clampPercent(window.percent);
+	const past = percent !== null && isPastReset(window, now);
+	const state = percent === null ? "none" : past ? "reset" : "ok";
+	const remaining = window.resetSec === null ? "—" : formatRemaining(window.resetSec * 1000 - now, lang);
+	const meter = percent === null ? '<span class="qb-meter"></span>' : `<span class="qb-meter"><span class="qb-fill" style="width:${percent}%"></span></span>`;
+	const cells = [
+		`<span class="qb-label">${escapeHtml(windowLabel(window, lang))}</span>`,
+		`<span class="qb-pct">${percent === null ? "—" : `${percent}%`}</span>`,
+		meter,
+		`<span class="qb-reset">${escapeHtml(past ? messagesOf(lang).reset : remaining)}</span>`,
+	];
+	return `<div class="qb-row" data-qb-state="${state}" data-qb-level="${levelOf(percent)}">${cells.join("")}</div>`;
+}
+
+export function noteOf(provider: BarProvider, lang: string): string {
+	const messages = messagesOf(lang);
+	if (provider.status === "pending") return messages.pending;
+	if (provider.status === "error") return messages.failed.replace("{code}", provider.errorCode || "UNKNOWN");
+	return provider.windows.length === 0 ? messages.empty : "";
+}
+
+export function popoverHtml(provider: BarProvider, model: BarModel, now: number): string {
+	const age = provider.fetchedAtSec === null ? "" : formatAgo(now - provider.fetchedAtSec * 1000, model.lang);
+	const head = `<div class="qb-pop-head"><span class="qb-pop-title"><svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" focusable="false">${glyphSvg(provider.id)}</svg>${escapeHtml(provider.name)}</span><span class="qb-pop-age">${escapeHtml(age)}</span></div>`;
+	const rows = `<div class="qb-pop-rows">${provider.windows.map((window) => rowHtml(window, model.lang, now)).join("")}</div>`;
+	const note = noteOf(provider, model.lang);
+	return head + rows + (note === "" ? "" : `<div class="qb-pop-note">${escapeHtml(note)}</div>`);
+}
+
+
+/** スクリプトが使う window の部分。時計も window から取る（テストで差し替えるため） */
+export type BarView = Window & {
+	Date: { now(): number };
+	console: { warn(...values: unknown[]): void };
+	MutationObserver: typeof MutationObserver;
+};
+
+export interface BarState {
+	providers: Record<string, { provider: BarProvider; model: BarModel }>;
+	openId: string;
+	pinned: boolean;
+	closeTimer: unknown;
+	scanTimer: unknown;
+	popoverHtml: string;
+}
+
+export function styleText(): string {
+	const icons = Object.keys(SETTINGS.icons).map((key) => `.qb-glyph[data-qb-icon="${key}"] { stroke: ${SETTINGS.icons[key].color} }`);
+	return SETTINGS.css.concat(icons).join("\n");
+}
+
+export function ensureStyle(view: BarView): void {
+	const doc = view.document;
+	if (doc.getElementById(SETTINGS.styleId)) return;
+	const style = doc.createElement("style");
+	style.id = SETTINGS.styleId;
+	style.textContent = styleText();
+	doc.head.appendChild(style);
+}
+
+/** React が描いた子（自分の span 以外の最初の子）の文字 */
+export function sourceText(item: Element): string {
+	for (let index = 0; index < item.children.length; index++) {
+		const child = item.children[index];
+		if (!child.classList.contains("pi-quota-bar")) return child.textContent || "";
+	}
+	return "";
+}
+
+export function ownBar(item: Element): Element | null {
+	for (let index = 0; index < item.children.length; index++) {
+		if (item.children[index].classList.contains("pi-quota-bar")) return item.children[index];
+	}
+	return null;
+}
+
+export function restoreItem(item: Element): void {
+	const bar = ownBar(item);
+	if (bar) bar.remove();
+	item.removeAttribute("data-pi-quota-bar");
+}
+
+/** React が描いた要素に行うのは、属性 1 つの追加と、末尾への子 1 つの追加だけ */
+export function renderItem(view: BarView, state: BarState, item: Element, model: BarModel): void {
+	const now = view.Date.now();
+	if (item.getAttribute("data-pi-quota-bar") !== "1") item.setAttribute("data-pi-quota-bar", "1");
+	let bar = ownBar(item) as (Element & { qbHtml?: string }) | null;
+	if (!bar) {
+		bar = view.document.createElement("span");
+		bar.className = "pi-quota-bar";
+		item.appendChild(bar);
+	}
+	const html = barHtml(model, now);
+	if (bar.qbHtml !== html || bar.innerHTML === "") {
+		bar.innerHTML = html;
+		bar.qbHtml = html;
+	}
+	for (const provider of model.providers) state.providers[provider.id] = { provider, model };
+}
+
+export function scan(view: BarView, state: BarState): void {
+	const items = view.document.querySelectorAll(".extension-status-item");
+	const seen: Record<string, { provider: BarProvider; model: BarModel }> = {};
+	let found = false;
+	state.providers = seen;
+	for (let index = 0; index < items.length; index++) {
+		const item = items[index];
+		const model = parseWire(sourceText(item).trim());
+		if (model) {
+			if (!found) ensureStyle(view);
+			found = true;
+			renderItem(view, state, item, model);
+		} else if (item.hasAttribute("data-pi-quota-bar")) restoreItem(item);
+	}
+	if (state.openId !== "" && !state.providers[state.openId]) closePopover(view, state);
+	else if (state.openId !== "") renderPopover(view, state);
+	syncExpanded(view, state);
+}
+
+export function syncExpanded(view: BarView, state: BarState): void {
+	const rings = view.document.querySelectorAll(SETTINGS.ringSelector);
+	for (let index = 0; index < rings.length; index++) {
+		const open = state.pinned && rings[index].getAttribute("data-qb-provider") === state.openId;
+		const value = open ? "true" : "false";
+		if (rings[index].getAttribute("aria-expanded") !== value) rings[index].setAttribute("aria-expanded", value);
+	}
+}
+
+export function ringFor(view: BarView, id: string): Element | null {
+	const rings = view.document.querySelectorAll(SETTINGS.ringSelector);
+	for (let index = 0; index < rings.length; index++) if (rings[index].getAttribute("data-qb-provider") === id) return rings[index];
+	return null;
+}
+
+export function placePopover(view: BarView, popover: HTMLElement, anchor: Element | null): void {
+	const width = Math.min(SETTINGS.popoverWidth, view.innerWidth - 16);
+	const rect = anchor ? anchor.getBoundingClientRect() : { top: view.innerHeight, right: view.innerWidth };
+	const left = Math.max(8, Math.min(rect.right - width, view.innerWidth - width - 8));
+	popover.style.width = `${width}px`;
+	popover.style.left = `${left}px`;
+	popover.style.bottom = `${view.innerHeight - rect.top + 8}px`;
+}
+
+export function renderPopover(view: BarView, state: BarState): void {
+	const entry = state.providers[state.openId];
+	const popover = view.document.getElementById(SETTINGS.popoverId);
+	if (!entry || !popover) return;
+	const html = popoverHtml(entry.provider, entry.model, view.Date.now());
+	popover.setAttribute("aria-label", entry.provider.name);
+	if (html !== state.popoverHtml) popover.innerHTML = html;
+	state.popoverHtml = html;
+	placePopover(view, popover, ringFor(view, state.openId));
+}
+
+export function openPopover(view: BarView, state: BarState, id: string, pinned: boolean): void {
+	if (!state.providers[id]) return;
+	view.clearTimeout(state.closeTimer as number);
+	let popover = view.document.getElementById(SETTINGS.popoverId);
+	if (!popover) {
+		popover = view.document.createElement("div");
+		popover.id = SETTINGS.popoverId;
+		popover.setAttribute("role", "dialog");
+		view.document.body.appendChild(popover);
+	}
+	if (state.openId !== id) state.popoverHtml = "";
+	state.openId = id;
+	state.pinned = pinned;
+	renderPopover(view, state);
+	syncExpanded(view, state);
+}
+
+export function closePopover(view: BarView, state: BarState): void {
+	view.clearTimeout(state.closeTimer as number);
+	const popover = view.document.getElementById(SETTINGS.popoverId);
+	if (popover) popover.remove();
+	state.openId = "";
+	state.pinned = false;
+	state.popoverHtml = "";
+	syncExpanded(view, state);
+}
+
+export function closeLater(view: BarView, state: BarState): void {
+	if (state.pinned || state.openId === "") return;
+	view.clearTimeout(state.closeTimer as number);
+	state.closeTimer = view.setTimeout(() => closePopover(view, state), SETTINGS.closeDelayMs);
+}
+
+/** イベントの対象を、リングの id、ポップオーバーの中、それ以外に分ける */
+export function targetOf(view: BarView, node: unknown): { ring: string; inPopover: boolean; trigger: boolean } {
+	const element = node as Element | null;
+	const closest = (selector: string): Element | null => (element && element.closest ? element.closest(selector) : null);
+	const ring = closest(SETTINGS.ringSelector);
+	const popover = view.document.getElementById(SETTINGS.popoverId);
+	return { ring: ring ? ring.getAttribute("data-qb-provider") || "" : "", inPopover: !!(popover && element && popover.contains(element)), trigger: !!closest(".extension-widget-trigger") };
+}
+
+export function onEnter(view: BarView, state: BarState, event: Event): void {
+	const target = targetOf(view, event.target);
+	if (target.inPopover) view.clearTimeout(state.closeTimer as number);
+	else if (target.ring !== "" && !state.pinned) openPopover(view, state, target.ring, false);
+}
+
+export function onLeave(view: BarView, state: BarState, event: Event & { relatedTarget?: unknown }): void {
+	const from = targetOf(view, event.target);
+	if (from.ring === "" && !from.inPopover) return;
+	const to = targetOf(view, event.relatedTarget);
+	if (to.inPopover || (to.ring !== "" && to.ring === from.ring)) return;
+	closeLater(view, state);
+}
+
+export function onClick(view: BarView, state: BarState, event: Event): void {
+	const target = targetOf(view, event.target);
+	if (target.ring !== "") {
+		if (state.pinned && state.openId === target.ring) closePopover(view, state);
+		else openPopover(view, state, target.ring, true);
+	} else if (!target.inPopover && !target.trigger && state.openId !== "") closePopover(view, state);
+}
+
+/**
+ * 監視とイベントを取り付ける。伝播は止めない。
+ * キーは見張らない。Pi Web では Esc が実行の中断なので、ポップオーバーを閉じるつもりの Esc が作業を止めてしまう。
+ */
+export function installBar(view: BarView): BarState {
+	const state: BarState = { providers: {}, openId: "", pinned: false, closeTimer: 0, scanTimer: 0, popoverHtml: "" };
+	const tick = (): void => {
+		state.scanTimer = 0;
+		try {
+			scan(view, state);
+		} catch (error) {
+			if (view.console) view.console.warn("[pi-quota-bar]", error);
+		}
+	};
+	const doc = view.document;
+	new view.MutationObserver(() => {
+		if (!state.scanTimer) state.scanTimer = view.setTimeout(tick, SETTINGS.scanDelayMs);
+	}).observe(doc.body, { childList: true, subtree: true, characterData: true });
+	doc.addEventListener("mouseover", (event) => onEnter(view, state, event));
+	doc.addEventListener("focusin", (event) => onEnter(view, state, event));
+	doc.addEventListener("mouseout", (event) => onLeave(view, state, event));
+	doc.addEventListener("focusout", (event) => onLeave(view, state, event));
+	doc.addEventListener("click", (event) => onClick(view, state, event));
+	view.setInterval(tick, SETTINGS.refreshMs);
+	scan(view, state);
+	return state;
+}
+
+const EMBEDDED = [messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, sourceText, ownBar, restoreItem, renderItem, scan, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+
+/** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
+export function buildBarScript(): string {
+	const definitions = EMBEDDED.map((embedded) => `var ${embedded.name} = ${embedded.toString()};`);
+	return [";(function () {", "try {", `var SETTINGS = ${JSON.stringify(SETTINGS)};`, ...definitions, "installBar(window);", "} catch (error) {", 'if (window.console) window.console.warn("[pi-quota-bar]", error);', "}", "})();"].join("\n");
+}

@@ -1,0 +1,410 @@
+#!/usr/bin/env node
+// pi-quota-bar の検証 CLI。利用者と Pi が触る入口（sink・拡張・CLI・Pi Web のチャンク・ブラウザーのスクリプト）を通して振る舞いを確かめる。
+// 使い方: node scripts/verify.mjs doctor | run [sink|extension|cli|patch|browser|secrets]
+// 非対話で、ネットワークを使わない。一時ディレクトリの外（利用者のホーム・設定・状態・Pi Web）には触れない。
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import vm from "node:vm";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const FEATURES = ["sink", "extension", "cli", "patch", "browser", "secrets"];
+const SINK = join(ROOT, "src", "providers", "statusline-sink.mjs");
+const CLI = join(ROOT, "src", "cli.ts");
+const CHUNK = "(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[7177],{}]);";
+const MARKER_START = "/* pi-quota-bar:start */";
+const MARKER_END = "/* pi-quota-bar:end */";
+const EXPECTED_SUMMARY = "Quota: Claude 46% · Gemini 60% · Antigravity 23%";
+
+// 秘密の値の形をソースに書かないよう、実行時に組み立てる
+const DECOYS = {
+	token: ["ya", "29.", "verifyDecoyToken", "Q7xZ"].join(""),
+	refresh: ["1", "//", "0verifyDecoyRefresh"].join(""),
+	cookie: ["SID", "=", "verifyDecoyCookie"].join(""),
+	sessionId: "verify-decoy-session-91ab",
+	userPath: ["", "home", "verify-decoy-user", "work"].join("/"),
+};
+
+class Failure extends Error {}
+
+/** 期待を確かめる。PI_QUOTA_BAR_VERIFY_BREAK で指定された機能では、最初の期待だけをわざと外す */
+function expect(context, condition, reason) {
+	if (context.breakPending) {
+		context.breakPending = false;
+		throw new Failure(`${reason} (broken on purpose by PI_QUOTA_BAR_VERIFY_BREAK)`);
+	}
+	if (!condition) throw new Failure(reason);
+}
+
+function run(command, commandArguments, options = {}) {
+	const result = spawnSync(command, commandArguments, { encoding: "utf8", timeout: 60_000, maxBuffer: 16 * 1024 * 1024, ...options });
+	return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+function writeFile(path, content, mode) {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, content);
+	if (mode !== undefined) chmodSync(path, mode);
+}
+
+const readText = (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
+
+/** 偽の agy。手元の agy usage --json と同じ形を出し、標準エラーにはおとりの値を出す */
+function fakeAgy(path) {
+	const output = {
+		status: "SUCCESS",
+		command: { name: "usage", data: { groups: [
+			{ name: "Gemini Models", buckets: [{ window: "weekly", remaining_fraction: 0.5, reset_time: "2099-01-01T00:00:00Z" }, { window: "5h", disabled: true, remaining_fraction: 1 }] },
+			{ name: "Claude and GPT models", buckets: [{ window: "weekly", remaining_fraction: 0.2336, reset_time: "2099-01-02T00:00:00Z" }, { window: "5h", remaining_fraction: 1 }] },
+		] } },
+	};
+	const script = `#!${process.execPath}\nprocess.stderr.write(${JSON.stringify(`warning ${DECOYS.cookie} ${DECOYS.refresh}\n`)});\nprocess.stdout.write(${JSON.stringify(`${JSON.stringify(output)}\n`)});\n`;
+	writeFile(path, script, 0o755);
+}
+
+/** 偽の pi-gemini-app。/gemini-quota と同じ 2 つの関数だけを持つ */
+function fakeGeminiPackage(directory) {
+	writeFile(join(directory, "package.json"), JSON.stringify({ name: "pi-gemini-app", version: "0.1.17" }));
+	writeFile(join(directory, "src", "gateway", "quota-transport.mjs"), "export async function fetchGoogleUsageInfo(token, options) {\n\tif (typeof token !== \"string\" || !token || !options || options.timeoutMs !== 12000) throw Object.assign(new Error(\"bad call\"), { code: \"QUOTA_BAD_CALL\" });\n\treturn { payload: \"usage\" };\n}\n");
+	const rows = [{ label: "5 hours", providerPercent: 20, providerTimestamp: "2099-01-01T05:00:00Z", groupType: 1 }, { label: "Weekly", providerPercent: 40, providerTimestamp: "2099-01-07T00:00:00Z", groupType: 2 }];
+	writeFile(join(directory, "src", "gateway", "quota.mjs"), `export function decodeUsageInfo(payload) {\n\treturn payload === "usage" ? { usageRows: ${JSON.stringify(rows)} } : { usageRows: [] };\n}\n`);
+}
+
+function fakePiWeb(directory, content = CHUNK) {
+	writeFile(join(directory, "package.json"), JSON.stringify({ name: "@agegr/pi-web", version: "0.22.0" }));
+	writeFile(join(directory, ".next", "static", "chunks", "app", "layout-a1b2c3.js"), content);
+	writeFile(join(directory, ".next", "static", "chunks", "app", "page-a1b2c3.js"), CHUNK);
+	return join(directory, ".next", "static", "chunks", "app", "layout-a1b2c3.js");
+}
+
+function statusLineInput(limits) {
+	return JSON.stringify({ session_id: DECOYS.sessionId, transcript_path: `${DECOYS.userPath}/t.jsonl`, cwd: DECOYS.userPath, model: { id: "model" }, ...(limits === undefined ? {} : { rate_limits: limits }) });
+}
+
+const LIMITS = { five_hour: { used_percentage: 5, resets_at: 4_070_908_800 }, seven_day: { used_percentage: 54, resets_at: 4_071_513_600 }, seven_day_fable: { used_percentage: 28, resets_at: 4_071_513_600 } };
+
+/** 実行ごとの一時ディレクトリと、子プロセスに渡す環境 */
+function createSandbox(context) {
+	const root = mkdtempSync(join(tmpdir(), "pi-quota-bar-verify-"));
+	context.cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+	const home = join(root, "home");
+	const state = join(root, "state");
+	mkdirSync(home, { recursive: true });
+	fakeAgy(join(root, "bin", "agy"));
+	fakeGeminiPackage(join(root, "gemini"));
+	const environment = {
+		PATH: process.env.PATH,
+		HOME: home,
+		USERPROFILE: home,
+		XDG_CONFIG_HOME: join(root, "config"),
+		XDG_STATE_HOME: join(root, "xdg-state"),
+		PI_QUOTA_BAR_STATE_DIR: state,
+		PI_CODING_AGENT_DIR: join(root, "agent"),
+		PI_QUOTA_BAR_CONFIG: join(root, "config.json"),
+	};
+	writeConfig(root, join(root, "bin", "agy"));
+	return { root, home, state, environment };
+}
+
+function writeConfig(root, agy) {
+	writeFile(join(root, "config.json"), JSON.stringify({ antigravity: { command: agy, timeoutSec: 20 }, geminiApp: { packageDir: join(root, "gemini") } }));
+}
+
+function sandboxOf(context) {
+	context.sandbox ??= createSandbox(context);
+	return context.sandbox;
+}
+
+function record(context, ...texts) {
+	context.collected.push(...texts.filter((text) => typeof text === "string"));
+}
+
+function checkSink(context) {
+	const box = sandboxOf(context);
+	const file = join(box.state, "claude-code.json");
+	const first = run(process.execPath, [SINK], { input: statusLineInput(LIMITS), env: box.environment });
+	record(context, first.stdout, first.stderr);
+	expect(context, first.status === 0 && first.stdout === "" && first.stderr === "", "the sink must exit with 0 and print nothing");
+	const written = JSON.parse(readText(file) ?? "{}");
+	expect(context, JSON.stringify(Object.keys(written).sort()) === '["limits","observedAt","v"]', "the state file must hold only v, observedAt and limits");
+	expect(context, Object.keys(written.limits ?? {}).length === 3 && written.limits.seven_day?.used === 54, "the state file must hold the three limits");
+	const before = readText(file);
+	const empty = run(process.execPath, [SINK], { input: statusLineInput(undefined), env: box.environment });
+	expect(context, empty.status === 0 && readText(file) === before, "input without rate_limits must keep the state file");
+	const broken = run(process.execPath, [SINK], { input: "{ broken", env: box.environment });
+	expect(context, broken.status === 0 && broken.stdout === "" && broken.stderr === "", "broken input must exit with 0 and print nothing");
+}
+
+/** 拡張を子プロセスで読み込み、偽の Pi で一巡させる。index.ts は読み込み時に環境と作業ディレクトリを読むので、場面ごとに別のプロセスにする */
+function extensionRun(context, cwd, environment) {
+	const box = sandboxOf(context);
+	if (readText(join(box.state, "claude-code.json")) === undefined) run(process.execPath, [SINK], { input: statusLineInput(LIMITS), env: box.environment });
+	const result = run(process.execPath, [fileURLToPath(import.meta.url), "__extension"], { cwd, env: environment ?? box.environment });
+	record(context, result.stdout, result.stderr);
+	try {
+		return JSON.parse(result.stdout.trim().split("\n").pop() ?? "");
+	} catch {
+		throw new Failure(`the extension run did not finish (exit ${result.status})`);
+	}
+}
+
+async function extensionChild() {
+	const handlers = {};
+	const commands = {};
+	const statuses = [];
+	const notices = [];
+	const module = await import(pathToFileURL(join(ROOT, "src", "index.ts")).href);
+	module.default({ on: (event, handler) => (handlers[event] = handler), registerCommand: (name, options) => (commands[name] = options) });
+	const context = {
+		hasUI: true,
+		ui: { setStatus: (key, text) => statuses.push([key, text ?? null]), notify: (message, type) => notices.push([message, type ?? null]) },
+		modelRegistry: { getProvider: (id) => (["claude-code", "gemini-app"].includes(id) ? { id } : undefined), getApiKeyForProvider: async () => DECOYS.token },
+	};
+	await handlers.session_start({}, context);
+	await commands.quota.handler("refresh", context);
+	await new Promise((done) => setTimeout(done, 100));
+	await commands.quota.handler("", context);
+	const statusLine = process.env.PI_CLAUDE_CODE_STATUS_LINE_COMMAND ?? "";
+	await handlers.session_shutdown({}, context);
+	process.stdout.write(`${JSON.stringify({ commands: Object.keys(commands), statusLine, statuses, notices })}\n`);
+	process.exit(0);
+}
+
+const lastStatus = (outcome) => outcome.statuses.filter(([key, text]) => key === "quota-bar" && text !== null).pop()?.[1];
+
+function checkExtension(context) {
+	const box = sandboxOf(context);
+	const outcome = extensionRun(context, box.root);
+	context.notices.push(...outcome.notices.map(([message]) => message), ...outcome.statuses.map(([, text]) => text ?? ""));
+	expect(context, outcome.commands.includes("quota"), "/quota must be registered");
+	expect(context, outcome.statusLine.includes("statusline-sink.mjs"), "PI_CLAUDE_CODE_STATUS_LINE_COMMAND must point to the sink");
+	expect(context, lastStatus(outcome) === EXPECTED_SUMMARY, `the status line must read "${EXPECTED_SUMMARY}"`);
+	const report = outcome.notices.map(([message]) => message).pop() ?? "";
+	expect(context, /Claude ·[\s\S]*Fable Week +72%[\s\S]*Gemini ·[\s\S]*Week +60%[\s\S]*Antigravity ·[\s\S]*Claude\/GPT Week +23%/.test(report), "/quota must list the windows of the three providers");
+	writeConfig(box.root, join(box.root, "bin", "missing-agy"));
+	const withoutAgy = extensionRun(context, box.root);
+	writeConfig(box.root, join(box.root, "bin", "agy"));
+	context.notices.push(...withoutAgy.notices.map(([message]) => message), ...withoutAgy.statuses.map(([, text]) => text ?? ""));
+	expect(context, lastStatus(withoutAgy) === "Quota: Claude 46% · Gemini 60%", "without agy, Antigravity must be left out and the others shown");
+}
+
+const cli = (box, cliArguments, cwd) => run(process.execPath, [CLI, ...cliArguments], { cwd: cwd ?? box.root, env: box.environment });
+
+function checkCli(context) {
+	const box = sandboxOf(context);
+	const raw = { v: 1, providers: { "gemini-app": { status: "ok", fetchedAt: 1_765_430_000_000, attemptAt: null, failures: 0, errorCode: "bad code", windows: [{ kind: "5h", scope: "<b>", remainingPercent: 500, resetsAt: null, active: true }] } } };
+	const saved = readText(join(box.state, "snapshot.json"));
+	writeFile(join(box.state, "snapshot.json"), JSON.stringify(raw));
+	const shown = cli(box, ["show", "--json"]);
+	if (saved !== undefined) writeFile(join(box.state, "snapshot.json"), saved);
+	record(context, shown.stdout, shown.stderr);
+	const window = JSON.parse(shown.stdout || "{}").providers?.["gemini-app"]?.windows?.[0];
+	expect(context, shown.status === 0 && window?.scope === "-b-" && window?.remainingPercent === 100, "show --json must print the normalized snapshot");
+	const wrong = cli(box, ["bogus"]);
+	expect(context, wrong.status === 2 && wrong.stdout.startsWith("Usage: "), "a wrong argument must print the usage and exit with 2");
+	const other = join(box.root, "not-pi-web");
+	writeFile(join(other, "package.json"), JSON.stringify({ name: "something-else" }));
+	writeFile(join(other, ".next", "static", "chunks", "app", "layout-a1b2c3.js"), CHUNK);
+	const refused = cli(box, ["web", "apply", "--dir", other]);
+	record(context, refused.stdout, refused.stderr);
+	expect(context, refused.status === 1 && readText(join(other, ".next", "static", "chunks", "app", "layout-a1b2c3.js")) === CHUNK, "web apply must refuse a directory that is not Pi Web and write nothing");
+}
+
+async function timelineFunctions() {
+	return import(pathToFileURL(join(ROOT, "tests", "support", "timeline-patch.ts")).href);
+}
+
+async function checkPatch(context) {
+	const box = sandboxOf(context);
+	const timeline = await timelineFunctions();
+	const block = "\n;(function(){/* timeline */})();\n";
+	const original = timeline.timelinePatchText(CHUNK, block);
+	const directory = join(box.root, "pi-web");
+	const layout = fakePiWeb(directory, original);
+	const applied = cli(box, ["web", "apply", "--dir", directory]);
+	record(context, applied.stdout, applied.stderr);
+	const content = readText(layout) ?? "";
+	expect(context, applied.status === 0 && content.startsWith(CHUNK) && content.includes(MARKER_START) && content.includes(timeline.TIMELINE_START), "web apply must add the block beside the timeline block");
+	context.patchedChunk = content;
+	cli(box, ["web", "apply", "--dir", directory]);
+	expect(context, readText(layout) === content, "a second web apply must not change a byte");
+	const changes = [];
+	for (let round = 0; round < 3; round += 1) changes.push(alternate(box, directory, layout, timeline, block));
+	expect(context, changes.slice(1).every((changed) => !changed), "alternating re-application must settle from the second round");
+	cli(box, ["web", "remove", "--dir", directory]);
+	expect(context, readText(layout) === original, "web remove must leave exactly the timeline-only chunk");
+}
+
+/** timeline の再適用と、こちらの再適用を 1 回ずつ。どちらかが書き換えたら true（往復して元に戻る書き換え合いも数える） */
+function alternate(box, directory, layout, timeline, block) {
+	const afterTimeline = timeline.timelinePatchText(readText(layout), block);
+	if (afterTimeline !== null) writeFileSync(layout, afterTimeline);
+	const beforeOurs = readText(layout);
+	cli(box, ["web", "apply", "--dir", directory]);
+	return afterTimeline !== null || readText(layout) !== beforeOurs;
+}
+
+async function patchedScript(context) {
+	if (context.patchedChunk === undefined) await quietly(context, checkPatch);
+	const chunk = context.patchedChunk ?? "";
+	const start = chunk.indexOf(MARKER_START);
+	const end = chunk.indexOf(MARKER_END);
+	if (start < 0 || end < 0) throw new Failure("no patched chunk to take the script from");
+	return chunk.slice(start + MARKER_START.length, end);
+}
+
+/** Pi Web の中として拡張を動かし、ステータスに出たワイヤ文字列を得る */
+function wireString(context) {
+	const box = sandboxOf(context);
+	const directory = join(box.root, "pi-web-session");
+	fakePiWeb(directory);
+	const outcome = extensionRun(context, directory);
+	context.notices.push(...outcome.notices.map(([message]) => message));
+	const wire = lastStatus(outcome) ?? "";
+	if (!wire.startsWith("qb1 ")) throw new Failure("the extension inside Pi Web did not publish the wire text");
+	return wire;
+}
+
+async function browserPage(script, wire) {
+	const { FakeDom } = await import(pathToFileURL(join(ROOT, "tests", "support", "fake-dom.ts")).href);
+	const dom = new FakeDom(Date.now());
+	const item = dom.addStatusItem(wire);
+	vm.runInNewContext(script, { window: dom.window, document: dom.document });
+	const ring = (id) => dom.document.body.querySelector(`.pi-quota-bar [data-qb-provider="${id}"]`);
+	return { dom, item, ring, popover: () => dom.document.querySelector("#pi-quota-bar-popover") };
+}
+
+async function checkBrowser(context) {
+	const script = await patchedScript(context);
+	const page = await browserPage(script, wireString(context));
+	const rings = page.item.querySelectorAll("[data-qb-provider]").map((ring) => `${ring.getAttribute("data-qb-provider")}:${/stroke-dasharray="([^"]+)"/.exec(ring.innerHTML)?.[1]}`);
+	expect(context, page.item.getAttribute("data-pi-quota-bar") === "1", "the status item must be marked");
+	expect(context, rings.join(",") === "claude-code:34.68 75.40,gemini-app:45.24 75.40,antigravity:17.34 75.40", `three rings in the configured order with the expected arcs (got ${rings.join(",")})`);
+	page.dom.dispatch("mouseover", page.ring("claude-code"));
+	const text = page.popover()?.textContent ?? "";
+	expect(context, /Claude.*5h95%.*Week46%.*Fable Week72%/.test(text), "hovering a ring must show its windows");
+	page.dom.dispatch("click", page.ring("gemini-app"));
+	page.dom.dispatch("mouseout", page.ring("gemini-app"), page.dom.document.body);
+	page.dom.advance(500);
+	expect(context, page.popover()?.getAttribute("aria-label") === "Gemini", "a click must pin the panel");
+	page.dom.dispatch("click", page.dom.document.body);
+	expect(context, page.popover() === null, "a click outside must close the panel");
+	page.item.children[0].textContent = EXPECTED_SUMMARY;
+	page.dom.mutate();
+	page.dom.advance(100);
+	expect(context, !page.item.hasAttribute("data-pi-quota-bar") && page.item.querySelector(".pi-quota-bar") === null, "switching to the summary must restore the item");
+	await checkHostileTexts(context, script);
+}
+
+async function checkHostileTexts(context, script) {
+	for (const hostile of ['<img src=x onerror=alert(1)>', 'qb1 lang=en ring=lowest stale=1800 | claude-code n="x" s=ok 5h=1', "qb1 <script>alert(1)</script>"]) {
+		const page = await browserPage(script, hostile);
+		const touched = page.item.hasAttribute("data-pi-quota-bar") || page.item.children.length !== 1;
+		const injected = page.dom.htmlLog.some((html) => /<img|<script|onerror/i.test(html));
+		expect(context, !touched && !injected, "a malformed status text must be left untouched");
+	}
+}
+
+/** 一時ディレクトリの中身。おとりの値を自分で書いた偽の agy（bin）は除く */
+function scanTree(directory) {
+	return readdirSync(directory, { recursive: true, withFileTypes: true })
+		.filter((entry) => entry.isFile() && !entry.parentPath.startsWith(join(directory, "bin")))
+		.map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"))
+		.join("\n");
+}
+
+async function checkSecrets(context) {
+	for (const feature of ["sink", "extension", "cli", "patch", "browser"]) if (!context.ran.has(feature)) await quietly(context, CHECKS[feature]);
+	const box = sandboxOf(context);
+	const haystacks = [["state and temporary files", scanTree(box.root)], ["process output", context.collected.join("\n")], ["status and notices", context.notices.join("\n")]];
+	for (const [label, text] of haystacks) {
+		const leaked = Object.entries(DECOYS).filter(([, value]) => text.includes(value)).map(([name]) => name);
+		expect(context, leaked.length === 0, `decoy values appeared in the ${label}: ${leaked.join(", ")}`);
+	}
+	const script = await patchedScript(context);
+	expect(context, !script.includes(box.root) && !script.includes(tmpdir()), "the Pi Web script must not contain local paths");
+}
+
+const CHECKS = { sink: checkSink, extension: checkExtension, cli: checkCli, patch: checkPatch, browser: checkBrowser, secrets: checkSecrets };
+
+/** 前提として動かす。結果は報告しない */
+async function quietly(context, check) {
+	const pending = context.breakPending;
+	context.breakPending = false;
+	try {
+		await check(context);
+	} catch {
+		// 前提の失敗は、その前提の機能を指定して動かしたときに報告する
+	} finally {
+		context.breakPending = pending;
+	}
+}
+
+async function runChecks(selected) {
+	const context = { cleanup: [], collected: [], notices: [], ran: new Set(), breakPending: false, sandbox: undefined, patchedChunk: undefined };
+	const failed = [];
+	try {
+		for (const name of selected) {
+			context.breakPending = process.env.PI_QUOTA_BAR_VERIFY_BREAK === name;
+			try {
+				await CHECKS[name](context);
+				console.log(`ok ${name}`);
+			} catch (error) {
+				failed.push(name);
+				console.log(`FAIL ${name}: ${error instanceof Failure ? error.message : `unexpected error (${error?.name ?? "Error"})`}`);
+			}
+			context.ran.add(name);
+		}
+	} finally {
+		for (const cleanup of context.cleanup) cleanup();
+	}
+	console.log(`verify: ${selected.length - failed.length} passed, ${failed.length} failed${failed.length > 0 ? ` (${failed.join(", ")})` : ""}`);
+	return failed.length === 0 ? 0 : 1;
+}
+
+function versionAtLeast(actual, required) {
+	const [major, minor, patch] = actual.split(".").map(Number);
+	const [wantMajor, wantMinor, wantPatch] = required.split(".").map(Number);
+	if (major !== wantMajor) return major > wantMajor;
+	return minor !== wantMinor ? minor > wantMinor : patch >= wantPatch;
+}
+
+/** 読み取りだけで、動かす前提を確かめる */
+async function doctor() {
+	const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+	const required = String(manifest.engines?.node ?? "").replace(/^>=/, "");
+	const results = [
+		[`node ${process.versions.node} satisfies ${manifest.engines?.node}`, versionAtLeast(process.versions.node, required)],
+		["the extension entry exists", (manifest.pi?.extensions ?? []).every((entry) => existsSync(join(ROOT, entry)))],
+		["the status line sink exists", existsSync(SINK)],
+	];
+	try {
+		const module = await import(pathToFileURL(join(ROOT, "src", "index.ts")).href);
+		results.push(["src/index.ts can be imported", typeof module.default === "function"]);
+	} catch {
+		results.push(["src/index.ts can be imported", false]);
+	}
+	for (const [label, ok] of results) console.log(`${ok ? "ok" : "FAIL"} ${label}`);
+	return results.every(([, ok]) => ok) ? 0 : 1;
+}
+
+const USAGE = `Usage: node scripts/verify.mjs doctor | run [${FEATURES.join("|")}]`;
+
+async function main(argv) {
+	const [command, feature, ...extra] = argv;
+	if (command === "__extension") return extensionChild();
+	if (command === "doctor" && feature === undefined) return doctor();
+	if (command !== "run" || extra.length > 0) {
+		console.log(USAGE);
+		return 2;
+	}
+	if (feature !== undefined && !FEATURES.includes(feature)) {
+		console.log(`Unknown check: ${feature}. Checks: ${FEATURES.join(", ")}`);
+		return 2;
+	}
+	return runChecks(feature === undefined ? FEATURES : [feature]);
+}
+
+process.exitCode = await main(process.argv.slice(2));
