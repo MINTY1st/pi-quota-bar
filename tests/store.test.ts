@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFileAccess } from "../src/core/files.ts";
@@ -70,4 +70,14 @@ test("T089 読み込みは上限を超えるファイルを読まない", (t) =>
 	writeFileSync(join(directory, "snapshot.json"), JSON.stringify({ ...SNAPSHOT, padding: "x".repeat(300 * 1024) }));
 	assert.deepEqual(readSnapshot(files, directory), { v: 1, providers: {} });
 	assert.throws(() => files.read(join(directory, "snapshot.json"), 1024), { code: "TOO_LARGE" });
+});
+
+test("T089 置き換えるファイルが今あれば、その権限を保つ（Pi Web のチャンクを 0600 にしない）", { skip: process.platform === "win32" }, (t) => {
+	const directory = sandbox(t);
+	const files = createFileAccess();
+	files.write(join(directory, "chunk.js"), "a");
+	chmodSync(join(directory, "chunk.js"), 0o644);
+	files.write(join(directory, "chunk.js"), "b");
+	assert.equal(statSync(join(directory, "chunk.js")).mode & 0o777, 0o644);
+	assert.equal(readFileSync(join(directory, "chunk.js"), "utf8"), "b");
 });

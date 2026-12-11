@@ -68,3 +68,33 @@ export function fakeContext(options: FakeContextOptions = {}) {
 
 /** 秘密の値の形をソースに書かないよう、実行時に組み立てる */
 export const decoyToken = (): string => ["ya", "29.", "decoyTokenValue", "7Q9xZ"].join("");
+
+/** メモリの上の偽のファイル。パスは実行している OS の区切りで渡す。symlinks に入れた名前は通常のファイルでないものとして扱う */
+export function memoryFiles(initial: Record<string, string> = {}) {
+	const stored = new Map(Object.entries(initial));
+	const directories = new Set<string>();
+	const symlinks = new Set<string>();
+	const writes: string[] = [];
+	const state = { failure: undefined as Error | undefined };
+	const parentOf = (path: string) => join(path, "..");
+	const nameOf = (path: string) => path.slice(parentOf(path).length).replace(/^[\\/]+/, "");
+	const files = {
+		stored,
+		writes,
+		directories,
+		symlinks,
+		state,
+		read: (path: string) => stored.get(path),
+		write: (path: string, content: string) => {
+			if (state.failure !== undefined) throw state.failure;
+			writes.push(path);
+			stored.set(path, content);
+		},
+		list: (directory: string) => {
+			const children = [...stored.keys(), ...directories].filter((path) => parentOf(path) === join(directory)).map(nameOf);
+			return children.length === 0 ? undefined : [...new Set(children)].sort();
+		},
+		isFile: (path: string) => stored.has(path) && !symlinks.has(path),
+	};
+	return files;
+}
