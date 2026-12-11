@@ -2,6 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SETTINGS } from "../src/pi-web/bar.ts";
 
+const rule = (selector: string): string => {
+	const found = SETTINGS.css.find((line) => line.slice(0, line.indexOf("{")).trim() === selector);
+	assert.ok(found, `規則が無い: ${selector}`);
+	return found.slice(found.indexOf("{") + 1, found.lastIndexOf("}"));
+};
+const colorsOf = (text: string): string[] => [...text.matchAll(/var\((--[a-z-]+), (#[0-9a-f]{6})\)/g)].flatMap((match) => [match[1]!, match[2]!]);
 const numbers = (match: RegExpExecArray | null): number[] => (match ? match.slice(1).map(Number) : []);
 
 test("T263 claude-code のアイコンは、中心 (7,7) を通る 3 本以上の線分が放射状に並ぶ ✳ である", () => {
@@ -44,4 +50,39 @@ test("T265 antigravity のアイコンは、頂点から左右対称に下りる
 	assert.ok(barLeft !== undefined, `横棒の形でない: ${bar}`);
 	assert.ok(apexY! < barY! && barY! < footY!, "横棒が脚の途中にない");
 	assert.ok(leftX! < barLeft! && barRight! < rightX!, "横棒が脚の外にはみ出す");
+});
+
+test("T266 プロバイダのアイコンの色は、リングと横棒の状態の色（ok・warn・crit）と、変数名も既定の色も重ならない", () => {
+	const states = ["ok", "warn", "crit"].flatMap((level) => colorsOf(rule(`[data-qb-level=${level}] .qb-arc, .qb-row[data-qb-level=${level}] .qb-fill`)));
+	assert.ok(states.length >= 6, "状態の色が読めない");
+	for (const id of ["claude-code", "gemini-app", "antigravity"]) {
+		for (const part of colorsOf(SETTINGS.icons[id]!.color)) assert.ok(!states.includes(part), `${id} の ${part} が状態の色と同じ`);
+	}
+});
+
+test("T267 ポップオーバーの列は、全行で 1 つの格子を共有する（行ごとに別の格子を作らない）", () => {
+	const rows = rule("#pi-quota-bar-popover .qb-pop-rows");
+	assert.match(rows, /display: grid/);
+	const columns = /grid-template-columns: ([^;]+)/.exec(rows);
+	assert.ok(columns, "列の定義が行の入れ物に無い");
+	assert.equal(columns[1]!.trim().split(/ (?![^(]*\))/).length, 4, "4 列でない");
+	const row = rule("#pi-quota-bar-popover .qb-row");
+	assert.match(row, /display: contents/);
+	assert.doesNotMatch(row, /grid-template-columns/);
+});
+
+test("T268 ポップオーバーの文字は折り返さず、狭いときは横棒が縮み、それでも入らない名前は末尾を … にする", () => {
+	assert.match(rule("#pi-quota-bar-popover .qb-row > span"), /white-space: nowrap/);
+	const label = rule("#pi-quota-bar-popover .qb-label");
+	assert.match(label, /overflow: hidden/);
+	assert.match(label, /text-overflow: ellipsis/);
+	const tracks = /grid-template-columns: ([^;]+)/.exec(rule("#pi-quota-bar-popover .qb-pop-rows"))![1]!.trim().split(/ (?![^(]*\))/);
+	assert.match(tracks[0]!, /^minmax\(0, max-content\)$/, "名前の列が縮めない");
+	assert.match(tracks[2]!, /^minmax\([0-9]+px, 1fr\)$/, "横棒の列が伸び縮みしない");
+});
+
+test("T269 リングの項目は左右に 6px 以上の余白を持ち、仕切り線や画面の端に接しない", () => {
+	const padding = /padding: ([0-9]+)(?:px)? ([0-9]+)px/.exec(rule(".extension-status-item[data-pi-quota-bar]"));
+	assert.ok(padding, "上下と左右を分けた padding が無い");
+	assert.ok(Number(padding[2]) >= 6, `左右の余白: ${padding[2]}px`);
 });

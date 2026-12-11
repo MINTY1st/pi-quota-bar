@@ -66,7 +66,7 @@ export const SETTINGS = {
 	maxItems: 8,
 	/** 自作の幾何図形（14×14、線だけ）。各社のロゴやロゴに似せた図形は使わない。差し替えるときはこの表だけを変える */
 	icons: {
-		"claude-code": { color: "var(--ansi-yellow, #d7a65a)", paths: ["M7 1.5L7 12.5", "M1.5 7L12.5 7", "M3.1 3.1L10.9 10.9", "M10.9 3.1L3.1 10.9"] },
+		"claude-code": { color: "var(--qb-icon-claude, #f2a36b)", paths: ["M7 1.5L7 12.5", "M1.5 7L12.5 7", "M3.1 3.1L10.9 10.9", "M10.9 3.1L3.1 10.9"] },
 		"gemini-app": { color: "var(--ansi-blue, #6ea8fe)", paths: ["M7 1.2C7.5 4.9 9.1 6.5 12.8 7C9.1 7.5 7.5 9.1 7 12.8C6.5 9.1 4.9 7.5 1.2 7C4.9 6.5 6.5 4.9 7 1.2Z"] },
 		antigravity: { color: "var(--ansi-magenta, #c586c0)", paths: ["M2.6 12.3L7 1.7L11.4 12.3", "M4.5 8.6H9.5"] },
 		generic: { color: "var(--text-muted, #a9a9b2)", paths: ["M2.5 9.5A4.5 4.5 0 0 1 11.5 9.5", "M7 9.5L9.2 6"] },
@@ -81,7 +81,7 @@ export const SETTINGS = {
 	popoverWidth: 320,
 	css: [
 		".extension-status-item[data-pi-quota-bar] > :not(.pi-quota-bar) { display: none }",
-		".extension-status-item[data-pi-quota-bar] { display: inline-flex; align-items: center; padding: 0 }",
+		".extension-status-item[data-pi-quota-bar] { display: inline-flex; align-items: center; padding: 0 8px }",
 		".pi-quota-bar .qb-pill { display: inline-flex; gap: 2px; align-items: center }",
 		".pi-quota-bar .qb-ring { display: inline-flex; padding: 1px; margin: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; line-height: 0 }",
 		".pi-quota-bar .qb-ring:hover, .pi-quota-bar .qb-ring[aria-expanded=true] { background: var(--bg-hover, #2e2e2e) }",
@@ -96,7 +96,10 @@ export const SETTINGS = {
 		"#pi-quota-bar-popover .qb-pop-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px }",
 		"#pi-quota-bar-popover .qb-pop-title { display: inline-flex; gap: 6px; align-items: center; font-weight: 600 }",
 		"#pi-quota-bar-popover .qb-pop-age, #pi-quota-bar-popover .qb-reset, #pi-quota-bar-popover .qb-pop-note { color: var(--text-muted, #a9a9b2) }",
-		"#pi-quota-bar-popover .qb-row { display: grid; grid-template-columns: 1fr auto 96px auto; gap: 8px; align-items: center }",
+		"#pi-quota-bar-popover .qb-pop-rows { display: grid; grid-template-columns: minmax(0, max-content) auto minmax(40px, 1fr) auto; gap: 0 8px; align-items: center }",
+		"#pi-quota-bar-popover .qb-row { display: contents }",
+		"#pi-quota-bar-popover .qb-row > span { white-space: nowrap }",
+		"#pi-quota-bar-popover .qb-label { overflow: hidden; text-overflow: ellipsis }",
 		"#pi-quota-bar-popover .qb-pct { text-align: right }",
 		"#pi-quota-bar-popover .qb-meter { display: block; height: 4px; border-radius: 2px; background: var(--border, #454545); overflow: hidden }",
 		"#pi-quota-bar-popover .qb-fill { display: block; height: 100% }",
