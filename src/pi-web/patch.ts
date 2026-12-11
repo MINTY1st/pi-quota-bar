@@ -74,21 +74,29 @@ export function isTargetContent(content: string): boolean {
 
 const failure = (message: string): PatchOutcome => ({ ok: false, changed: [], unchanged: [], message });
 
-/** ディレクトリの直下の layout-*.js に block を当てる（undefined なら外す）。名前は readdir の結果を正規表現で絞ったものだけを継ぐ */
-export function applyPatch(files: PatchFiles, directory: string, block: string | undefined): PatchOutcome {
+/** 足す先のチャンクの名前。名前は readdir の結果を正規表現で絞ったものだけを継ぐ。ディレクトリが無ければ undefined */
+export function findChunks(files: PatchFiles, directory: string): Array<{ name: string; path: string; content: string }> | undefined {
 	const names = files.list(directory);
-	if (names === undefined) return failure(`No layout chunk found in ${directory}.`);
-	const outcome: PatchOutcome = { ok: true, changed: [], unchanged: [], message: "" };
-	for (const name of names.filter((candidate) => LAYOUT_NAME.test(candidate))) {
+	if (names === undefined) return undefined;
+	return names.filter((name) => LAYOUT_NAME.test(name)).flatMap((name) => {
 		const path = join(directory, name);
-		const current = files.isFile(path) ? files.read(path) : undefined;
-		if (current === undefined || !isTargetContent(current)) continue;
-		const next = patchText(current, block);
-		if (next === null) outcome.unchanged.push(name);
+		const content = files.isFile(path) ? files.read(path) : undefined;
+		return content !== undefined && isTargetContent(content) ? [{ name, path, content }] : [];
+	});
+}
+
+/** ディレクトリの直下の layout-*.js に block を当てる（undefined なら外す） */
+export function applyPatch(files: PatchFiles, directory: string, block: string | undefined): PatchOutcome {
+	const chunks = findChunks(files, directory) ?? [];
+	if (chunks.length === 0) return failure(`No layout chunk found in ${directory}.`);
+	const outcome: PatchOutcome = { ok: true, changed: [], unchanged: [], message: "" };
+	for (const chunk of chunks) {
+		const next = patchText(chunk.content, block);
+		if (next === null) outcome.unchanged.push(chunk.name);
 		else {
-			files.write(path, next);
-			outcome.changed.push(name);
+			files.write(chunk.path, next);
+			outcome.changed.push(chunk.name);
 		}
 	}
-	return outcome.changed.length + outcome.unchanged.length > 0 ? outcome : failure(`No layout chunk found in ${directory}.`);
+	return outcome;
 }
