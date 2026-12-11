@@ -35,6 +35,12 @@ const MESSAGES = {
 		minutes: "{m}m",
 		hours: "{h}h {m}m",
 		days: "{d}d {h}h",
+		left: "{name}: {p}% left",
+		noData: "{name}: no data",
+		reset: "reset",
+		pending: "No data yet. It appears after the next response.",
+		failed: "Could not refresh ({code}).",
+		empty: "No limits reported.",
 	},
 	ja: {
 		kinds: { "5h": "5時間", d: "日", wk: "週", mo: "月" } as Record<string, string>,
@@ -45,6 +51,12 @@ const MESSAGES = {
 		minutes: "{m}分",
 		hours: "{h}時間{m}分",
 		days: "{d}日{h}時間",
+		left: "{name}: 残り {p}%",
+		noData: "{name}: データなし",
+		reset: "リセット済み",
+		pending: "まだデータがありません。次の応答の後に表示されます",
+		failed: "更新できませんでした（{code}）",
+		empty: "上限の情報がありません",
 	},
 };
 
@@ -52,6 +64,14 @@ export const SETTINGS = {
 	messages: MESSAGES,
 	maxLength: 2000,
 	maxItems: 8,
+	/** 自作の幾何図形（14×14、線だけ）。各社のロゴやロゴに似せた図形は使わない。差し替えるときはこの表だけを変える */
+	icons: {
+		"claude-code": { color: "var(--ansi-yellow, #d7a65a)", paths: ["M2.5 4L6 7L2.5 10", "M7.5 10.5H11.5"] },
+		"gemini-app": { color: "var(--ansi-blue, #6ea8fe)", paths: ["M1.8 7A3.2 3.2 0 1 0 8.2 7A3.2 3.2 0 1 0 1.8 7", "M5.8 7A3.2 3.2 0 1 0 12.2 7A3.2 3.2 0 1 0 5.8 7"] },
+		antigravity: { color: "var(--ansi-magenta, #c586c0)", paths: ["M7 9V2.5", "M4.2 5.2L7 2.5L9.8 5.2", "M3.5 11.5H10.5"] },
+		generic: { color: "var(--text-muted, #a9a9b2)", paths: ["M2.5 9.5A4.5 4.5 0 0 1 11.5 9.5", "M7 9.5L9.2 6"] },
+	} as Record<string, { color: string; paths: string[] }>,
+	radius: 12,
 };
 
 export function messagesOf(lang: string): typeof MESSAGES.en {
@@ -141,4 +161,102 @@ export function parseWire(text: string): BarModel | undefined {
 		if (provider && model.providers.length < SETTINGS.maxItems) model.providers.push(provider);
 	}
 	return model;
+}
+
+
+export interface Ring {
+	percent: number | null;
+	level: "ok" | "warn" | "crit" | "none";
+	stale: boolean;
+}
+
+/** 0〜100 の整数。数でなければ null（style と表示に入れる値はここを通す） */
+export function clampPercent(value: unknown): number | null {
+	if (typeof value !== "number" || !isFinite(value)) return null;
+	return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+export function levelOf(percent: number | null): Ring["level"] {
+	if (percent === null) return "none";
+	if (percent <= 10) return "crit";
+	return percent <= 25 ? "warn" : "ok";
+}
+
+/** 切り替わりの時刻を過ぎた枠は、観測の後に切り替わっていて値が当てにならない */
+export function isPastReset(window: BarWindow, now: number): boolean {
+	return window.resetSec !== null && window.resetSec * 1000 <= now;
+}
+
+export function ringOf(provider: BarProvider, model: BarModel, now: number): Ring {
+	const candidates = provider.windows.filter((window) => clampPercent(window.percent) !== null && !isPastReset(window, now)).map((window) => clampPercent(window.percent) as number);
+	let percent: number | null = null;
+	if (candidates.length > 0) percent = model.ring === "first" ? candidates[0] : Math.min.apply(null, candidates);
+	const fetched = provider.fetchedAtSec;
+	const stale = provider.status !== "ok" || fetched === null || now - fetched * 1000 > model.staleSec * 1000;
+	return { percent, level: levelOf(percent), stale };
+}
+
+export function iconKeyOf(id: string): string {
+	return Object.prototype.hasOwnProperty.call(SETTINGS.icons, id) && id !== "generic" ? id : "generic";
+}
+
+export function glyphSvg(id: string): string {
+	const key = iconKeyOf(id);
+	const paths = SETTINGS.icons[key].paths.map((path) => `<path d="${escapeHtml(path)}"/>`).join("");
+	return `<g class="qb-glyph" data-qb-icon="${key}">${paths}</g>`;
+}
+
+export function ringSvg(provider: BarProvider, ring: Ring): string {
+	const circumference = 2 * Math.PI * SETTINGS.radius;
+	const track = '<circle class="qb-track" cx="14" cy="14" r="12"/>';
+	const length = ((circumference * (ring.percent || 0)) / 100).toFixed(2);
+	const arc = ring.percent ? `<circle class="qb-arc" cx="14" cy="14" r="12" stroke-dasharray="${length} ${circumference.toFixed(2)}" transform="rotate(-90 14 14)"/>` : "";
+	const glyph = glyphSvg(provider.id).replace('class="qb-glyph"', 'class="qb-glyph" transform="translate(7 7)"');
+	return `<svg viewBox="0 0 28 28" width="26" height="26" aria-hidden="true" focusable="false">${track}${arc}${glyph}</svg>`;
+}
+
+export function ringLabel(provider: BarProvider, ring: Ring, lang: string): string {
+	const messages = messagesOf(lang);
+	const template = ring.percent === null ? messages.noData : messages.left;
+	return template.replace("{name}", provider.name).replace("{p}", String(ring.percent));
+}
+
+export function barHtml(model: BarModel, now: number): string {
+	const buttons = model.providers.map((provider) => {
+		const ring = ringOf(provider, model, now);
+		const attributes = `type="button" class="qb-ring" data-qb-provider="${escapeHtml(provider.id)}" data-qb-level="${ring.level}" data-qb-stale="${ring.stale ? "1" : "0"}" aria-label="${escapeHtml(ringLabel(provider, ring, model.lang))}" aria-expanded="false"`;
+		return `<button ${attributes}>${ringSvg(provider, ring)}</button>`;
+	});
+	// title="" は、祖先の .extension-status-line の title（ワイヤ文字列）がツールチップに出るのを止める
+	return `<span class="qb-pill" title="">${buttons.join("")}</span>`;
+}
+
+export function rowHtml(window: BarWindow, lang: string, now: number): string {
+	const percent = clampPercent(window.percent);
+	const past = percent !== null && isPastReset(window, now);
+	const state = percent === null ? "none" : past ? "reset" : "ok";
+	const remaining = window.resetSec === null ? "—" : formatRemaining(window.resetSec * 1000 - now, lang);
+	const meter = percent === null ? '<span class="qb-meter"></span>' : `<span class="qb-meter"><span class="qb-fill" style="width:${percent}%"></span></span>`;
+	const cells = [
+		`<span class="qb-label">${escapeHtml(windowLabel(window, lang))}</span>`,
+		`<span class="qb-pct">${percent === null ? "—" : `${percent}%`}</span>`,
+		meter,
+		`<span class="qb-reset">${escapeHtml(past ? messagesOf(lang).reset : remaining)}</span>`,
+	];
+	return `<div class="qb-row" data-qb-state="${state}" data-qb-level="${levelOf(percent)}">${cells.join("")}</div>`;
+}
+
+export function noteOf(provider: BarProvider, lang: string): string {
+	const messages = messagesOf(lang);
+	if (provider.status === "pending") return messages.pending;
+	if (provider.status === "error") return messages.failed.replace("{code}", provider.errorCode || "UNKNOWN");
+	return provider.windows.length === 0 ? messages.empty : "";
+}
+
+export function popoverHtml(provider: BarProvider, model: BarModel, now: number): string {
+	const age = provider.fetchedAtSec === null ? "" : formatAgo(now - provider.fetchedAtSec * 1000, model.lang);
+	const head = `<div class="qb-pop-head"><span class="qb-pop-title"><svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" focusable="false">${glyphSvg(provider.id)}</svg>${escapeHtml(provider.name)}</span><span class="qb-pop-age">${escapeHtml(age)}</span></div>`;
+	const rows = `<div class="qb-pop-rows">${provider.windows.map((window) => rowHtml(window, model.lang, now)).join("")}</div>`;
+	const note = noteOf(provider, model.lang);
+	return head + rows + (note === "" ? "" : `<div class="qb-pop-note">${escapeHtml(note)}</div>`);
 }
