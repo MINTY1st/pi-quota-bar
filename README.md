@@ -1,2 +1,141 @@
 # pi-quota-bar
-Pi extension &amp; pi-web quota bar widget showing provider usage limits (Claude Code, Gemini App, Antigravity) with circular rings and detail popover.
+
+A [Pi](https://github.com/earendil-works/pi) extension that shows how much usage quota is left for Claude Code, Gemini App and Antigravity. In Pi Web it draws one ring per provider at the right of the `timeline` / `reports` buttons at the bottom of the page. A ring shows the remaining share of the tightest limit; hovering or clicking it opens a panel with every limit (5-hour, weekly and per-model windows), a bar for each, the time until it resets, and how long ago the data was fetched. In the terminal, and wherever the rings cannot be drawn, the status line shows one line such as `Quota: Claude 46% · Gemini 60% · Antigravity 23%`.
+
+A ring turns yellow at 25% or less and red at 10% or less, and fades when its data is older than `staleAfterSec` or could not be refreshed.
+
+## Install
+
+```sh
+pi install npm:@minty1st/pi-quota-bar
+```
+
+Or from git:
+
+```sh
+pi install git:github.com/MINTY1st/pi-quota-bar
+```
+
+Then run `/reload` in Pi (or start a new session). Providers that are not installed or not signed in are skipped.
+
+## Providers
+
+| Provider | Needs | How it is read | When it updates |
+|---|---|---|---|
+| Claude Code | [`pi-claude-code-tui`](https://www.npmjs.com/package/@minty1st/pi-claude-code-tui) in TUI mode | Claude Code passes `rate_limits` to its status line command. This extension sets that command to its own sink (`src/providers/statusline-sink.mjs`), which copies only the numbers to a state file. | After each response (the limits appear after the first response of a session) |
+| Gemini App | [`pi-gemini-app`](https://www.npmjs.com/package/pi-gemini-app), signed in with `/login gemini-app` | Calls the same quota function as `/gemini-quota`, with the token that Pi already holds | Every `refreshIntervalSec` (default 5 minutes) |
+| Antigravity | The `agy` command, signed in | Runs `agy usage --json` (no shell) | Every `refreshIntervalSec` |
+
+### Claude Code status line
+
+When the extension loads and `PI_CLAUDE_CODE_STATUS_LINE_COMMAND` is not set, it sets it to `"<node>" "<sink>"`. `pi-claude-code-tui` passes that command to Claude Code. The sink prints nothing and always exits with 0, so it does not disturb the TUI.
+
+If you already use your own status line (`PI_CLAUDE_CODE_STATUS_LINE_COMMAND` is set, or `PI_CLAUDE_CODE_STATUS_LINE_INHERIT` is on), the extension leaves it alone and `/quota` shows a note. To collect Claude Code usage as well, pipe the same input to the sink from your command:
+
+```sh
+#!/bin/sh
+input=$(cat)
+printf '%s' "$input" | node /path/to/pi-quota-bar/src/providers/statusline-sink.mjs
+printf '%s' "$input" | your-own-status-line
+```
+
+Set `claudeCode.autoStatusLine` to `false` to stop the automatic setting.
+
+## Pi Web
+
+When Pi runs inside [Pi Web](https://www.npmjs.com/package/@agegr/pi-web), the extension adds one small script to Pi Web's `layout-*.js` chunk at the start of a session, between `/* pi-quota-bar:start */` and `/* pi-quota-bar:end */`. The script turns the extension's status item into rings. After the first time, reload the page without cache (Ctrl+Shift+R).
+
+- `/quota web remove` removes the script; `/quota web status` tells whether it is there.
+- Updating Pi Web replaces the chunk and drops the script. The next session adds it again.
+- It can be used together with [`pi-todo-timeline`](https://www.npmjs.com/package/@minty1st/pi-todo-timeline), which adds its own script to the same chunk. Each extension keeps its block in place, so they do not rewrite each other.
+- Pi Web shows extension statuses only for an open session. If another extension sets a custom footer, Pi Web hides the statuses and no rings appear; `/quota` still works.
+- Set `webPatch` to `false` to never add the script. The status line then shows the one-line summary.
+
+## `/quota` and the CLI
+
+| Command | What it does |
+|---|---|
+| `/quota` | Shows every provider's limits |
+| `/quota refresh` | Fetches now, then shows |
+| `/quota web apply` \| `remove` \| `status` | Adds, removes or checks the Pi Web script. Pi Web is found from `PI_WEB_DIR`, the current directory, then the global npm folders |
+
+From a git checkout, the same is available as a CLI:
+
+```sh
+node src/cli.ts web apply [--dir <Pi Web directory>]
+node src/cli.ts web remove [--dir <Pi Web directory>]
+node src/cli.ts web status [--dir <Pi Web directory>]
+node src/cli.ts show [--json] [--refresh]
+```
+
+Node does not run `.ts` files under `node_modules`, so with an npm install use `/quota web …` instead. `show --refresh` runs without Pi, so Gemini App keeps the last value fetched inside Pi.
+
+## Configuration
+
+The settings file is `$PI_QUOTA_BAR_CONFIG`, else `$XDG_CONFIG_HOME/pi-quota-bar/config.json`, else `~/.config/pi-quota-bar/config.json`. Every key is optional; invalid values fall back to the default and are listed under `Notes` in `/quota`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | boolean | `true` | `false` turns the extension off (only `/quota` remains, and says so) |
+| `locale` | `"en"` \| `"ja"` | `"en"` | Language of the rings, the panel and `/quota` |
+| `providers` | string[] | `["claude-code", "gemini-app", "antigravity"]` | Providers to show, in this order |
+| `refreshIntervalSec` | 60–3600 | `300` | How often Gemini App and Antigravity are queried |
+| `staleAfterSec` | 60–86400 | `1800` | Data older than this fades the ring |
+| `ring` | `"lowest"` \| `"first"` | `"lowest"` | The ring shows the lowest window, or the first one |
+| `webPatch` | boolean | `true` | Add the script to Pi Web at session start |
+| `statusText` | boolean | `true` | Show the one-line summary where rings cannot be drawn |
+| `claudeCode.autoStatusLine` | boolean | `true` | Set `PI_CLAUDE_CODE_STATUS_LINE_COMMAND` to the sink when it is not set |
+| `geminiApp.packageDir` | absolute path \| null | `null` | Where `pi-gemini-app` is; `null` searches `PI_GEMINI_APP_DIR` and Pi's npm folder |
+| `antigravity.command` | string | `"agy"` | Command name or absolute path of `agy` |
+| `antigravity.timeoutSec` | 5–120 | `30` | Time limit for `agy usage --json` |
+
+```json
+{ "locale": "ja", "providers": ["claude-code", "antigravity"], "refreshIntervalSec": 600 }
+```
+
+State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`, else `~/.local/state/pi-quota-bar` (directory `0700`, files `0600`): `claude-code.json` (written by the sink) and `snapshot.json` (shared between Pi processes so that they do not query twice).
+
+## Privacy and security
+
+- **Never read:** `auth.json`, Claude Code credentials, cookies, browser storage.
+- **Received:** the Gemini App token from Pi (kept in a local variable and passed only to `pi-gemini-app`'s quota function), and Claude Code's status line input (the sink keeps only `rate_limits` numbers; session ID, paths, model and cost are dropped).
+- **Written:** the two state files (percentages, times, window kinds, error codes) and the fixed Pi Web script. Neither contains paths, accounts, tokens or session IDs.
+- **Network:** the extension makes no requests itself. Gemini App is queried by `pi-gemini-app`; Antigravity by `agy`.
+- **Errors** are carried as short codes such as `AGY_TIMEOUT`; messages and stderr of the sources are discarded. Output of `/quota` and the CLI is also passed through a filter that masks token-shaped strings.
+- **Commands** run without a shell, with fixed arguments.
+- **The Pi Web script** reads only the status text, accepts a strict character set and escapes every value before it reaches the page.
+
+## Adding a provider
+
+1. Write `src/providers/<id>.ts` exporting a `QuotaAdapter` (`id`, `displayName`, `cheap`, `fetch(context)`). `fetch` returns `ok` with windows, `pending`, `unavailable` (skipped from display) or `error` with a code. It should not throw.
+2. Add it to `ADAPTERS` in `src/providers/registry.ts` and to `KNOWN_PROVIDERS` in `src/core/config.ts`.
+3. Add an icon to `SETTINGS.icons` in `src/pi-web/bar.ts` (otherwise a generic gauge is used).
+
+## Limitations
+
+- The rings depend on Pi Web's class names (`.extension-status-item`, verified with Pi Web 0.22.0). If they change, the raw status text (`qb1 …`) shows instead; `/quota` keeps working.
+- Gemini App relies on internal functions of `pi-gemini-app` (verified with 0.1.17). If they change, Gemini App shows `GEMINI_INCOMPATIBLE` and the other providers continue.
+- Per-model windows (for example a separate weekly limit for one model) appear only when the source reports them.
+- Claude Code reports limits only in TUI mode and only after the first response.
+- The automatic status line has not been verified on Windows.
+
+## Trademarks
+
+Claude and Claude Code are trademarks of Anthropic. Gemini and Antigravity are trademarks of Google. The names are used only to identify the services whose quota is shown. This project is not affiliated with, sponsored by or endorsed by Anthropic or Google. The icons are original geometric shapes made for this project and are not the logos of these services.
+
+## Development
+
+```sh
+npm ci --ignore-scripts
+npm test                       # unit tests
+npm run check                  # type check
+node scripts/verify.mjs doctor # read-only checks of the environment and entry points
+node scripts/verify.mjs run    # end-to-end checks: sink, extension, cli, patch, browser, secrets
+node scripts/verify.mjs run patch
+```
+
+`verify.mjs run` uses a temporary home, config and state directory, a fake `agy`, a fake `pi-gemini-app`, a fake Pi Web and a fake DOM, and makes no network requests. Setting `PI_QUOTA_BAR_VERIFY_BREAK=<check>` makes one expectation of that check fail on purpose, to confirm that failures are reported.
+
+## License
+
+MIT
