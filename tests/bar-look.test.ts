@@ -86,3 +86,16 @@ test("T269 リングの項目は左右に 6px 以上の余白を持ち、仕切�
 	assert.ok(padding, "上下と左右を分けた padding が無い");
 	assert.ok(Number(padding[2]) >= 6, `左右の余白: ${padding[2]}px`);
 });
+
+test("T270 ポップオーバーの文字は UI のフォントで描き、日本語と英数字で書体が混ざる等幅のフォントを使わない", () => {
+	const popover = rule("#pi-quota-bar-popover");
+	assert.match(popover, /font: 12px\/1\.5 var\(--font-ui, /);
+	assert.doesNotMatch(popover, /--font-mono/);
+	assert.match(popover, /font-variant-numeric: tabular-nums/, "数字の幅が揃わない");
+});
+
+test("T271 ok の弧と横棒は、文字の色（--text）で描き、軌道（--border）より目立たせる", () => {
+	const ok = colorsOf(rule("[data-qb-level=ok] .qb-arc, .qb-row[data-qb-level=ok] .qb-fill"));
+	assert.deepEqual(ok, ["--text", "#e8e8e8", "--text", "#e8e8e8"]);
+	assert.deepEqual(colorsOf(rule(".pi-quota-bar .qb-track")), ["--border", "#454545"]);
+});

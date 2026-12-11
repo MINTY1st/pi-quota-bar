@@ -64,7 +64,11 @@ export const SETTINGS = {
 	messages: MESSAGES,
 	maxLength: 2000,
 	maxItems: 8,
-	/** 自作の幾何図形（14×14、線だけ）。各社のロゴやロゴに似せた図形は使わない。差し替えるときはこの表だけを変える */
+	/**
+	 * 自作の汎用図形（14×14、線だけ）: ✳・✦・A の字形。各社のロゴの複製やパスのトレースはしない。
+	 * 色は状態の色（ok・warn・crit）と重ねない。リングの弧の色とアイコンの色が同じだと、残量の警告と見分けられないため。
+	 * 差し替えるときはこの表だけを変える
+	 */
 	icons: {
 		"claude-code": { color: "var(--qb-icon-claude, #f2a36b)", paths: ["M7 1.5L7 12.5", "M1.5 7L12.5 7", "M3.1 3.1L10.9 10.9", "M10.9 3.1L3.1 10.9"] },
 		"gemini-app": { color: "var(--ansi-blue, #6ea8fe)", paths: ["M7 1.2C7.5 4.9 9.1 6.5 12.8 7C9.1 7.5 7.5 9.1 7 12.8C6.5 9.1 4.9 7.5 1.2 7C4.9 6.5 6.5 4.9 7 1.2Z"] },
@@ -88,11 +92,11 @@ export const SETTINGS = {
 		".pi-quota-bar .qb-ring[data-qb-stale='1'] { opacity: .55 }",
 		".pi-quota-bar circle { fill: none; stroke-width: 2.5; stroke-linecap: round }",
 		".pi-quota-bar .qb-track { stroke: var(--border, #454545) }",
-		"[data-qb-level=ok] .qb-arc, .qb-row[data-qb-level=ok] .qb-fill { stroke: var(--text-muted, #a9a9b2); background: var(--text-muted, #a9a9b2) }",
+		"[data-qb-level=ok] .qb-arc, .qb-row[data-qb-level=ok] .qb-fill { stroke: var(--text, #e8e8e8); background: var(--text, #e8e8e8) }",
 		"[data-qb-level=warn] .qb-arc, .qb-row[data-qb-level=warn] .qb-fill { stroke: var(--ansi-yellow, #d7a65a); background: var(--ansi-yellow, #d7a65a) }",
 		"[data-qb-level=crit] .qb-arc, .qb-row[data-qb-level=crit] .qb-fill { stroke: var(--ansi-red, #e06c75); background: var(--ansi-red, #e06c75) }",
 		".qb-glyph { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }",
-		"#pi-quota-bar-popover { position: fixed; z-index: 2147483100; box-sizing: border-box; padding: 10px 12px; background: var(--bg-panel, #222); border: 1px solid var(--border, #454545); border-radius: 10px; color: var(--text, #e8e8e8); font: 12px/1.5 var(--font-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; box-shadow: 0 12px 32px rgba(0,0,0,.45) }",
+		"#pi-quota-bar-popover { position: fixed; z-index: 2147483100; box-sizing: border-box; padding: 10px 12px; background: var(--bg-panel, #222); border: 1px solid var(--border, #454545); border-radius: 10px; color: var(--text, #e8e8e8); font: 12px/1.5 var(--font-ui, system-ui, sans-serif); font-variant-numeric: tabular-nums; box-shadow: 0 12px 32px rgba(0,0,0,.45) }",
 		"#pi-quota-bar-popover .qb-pop-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px }",
 		"#pi-quota-bar-popover .qb-pop-title { display: inline-flex; gap: 6px; align-items: center; font-weight: 600 }",
 		"#pi-quota-bar-popover .qb-pop-age, #pi-quota-bar-popover .qb-reset, #pi-quota-bar-popover .qb-pop-note { color: var(--text-muted, #a9a9b2) }",
