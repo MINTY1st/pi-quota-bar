@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { run } from "../src/cli.ts";
 import type { CliContext } from "../src/cli.ts";
 import { MARKER_START } from "../src/pi-web/patch.ts";
@@ -8,9 +8,11 @@ import { renderReport } from "../src/view/summary.ts";
 import { configWith, decoyToken, memoryFiles, NOW } from "./support/fixtures.ts";
 import type { Snapshot } from "../src/core/model.ts";
 
-const HOME = join("/", "home-dir");
-const STATE = join("/", "state");
-const PI_WEB = join("/", "work", "pi-web");
+// CLI は --dir を resolve で絶対パスにする（Windows ではドライブが付く）ので、テストの場所も resolve した根から作る
+const BASE = resolve("/");
+const HOME = join(BASE, "home-dir");
+const STATE = join(BASE, "state");
+const PI_WEB = join(BASE, "work", "pi-web");
 const LAYOUT = join(PI_WEB, ".next", "static", "chunks", "app", "layout-abc.js");
 const CHUNK = "(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[7177],{}]);";
 const PI_WEB_FILES = { [join(PI_WEB, "package.json")]: JSON.stringify({ name: "@agegr/pi-web" }), [LAYOUT]: CHUNK };
@@ -25,9 +27,9 @@ function context(initial: Record<string, string> = {}, overrides: Partial<CliCon
 	const files = memoryFiles(initial);
 	const value: CliContext = {
 		files,
-		environment: { PI_QUOTA_BAR_STATE_DIR: STATE, PI_QUOTA_BAR_CONFIG: join("/", "config.json") },
-		cwd: join("/", "work"),
-		execPath: join("/", "opt", "node", "bin", "node"),
+		environment: { PI_QUOTA_BAR_STATE_DIR: STATE, PI_QUOTA_BAR_CONFIG: join(BASE, "config.json") },
+		cwd: join(BASE, "work"),
+		execPath: join(BASE, "opt", "node", "bin", "node"),
 		homeDirectory: HOME,
 		now: () => NOW,
 		run: async () => {
@@ -50,15 +52,15 @@ test("T199 --dir が無ければ PI_WEB_DIR を、どちらも無ければ npm �
 	const fromEnvironment = context(PI_WEB_FILES);
 	fromEnvironment.context.environment.PI_WEB_DIR = PI_WEB;
 	assert.equal((await run(["web", "apply"], fromEnvironment.context)).exitCode, 0);
-	const global = join("/", "opt", "node", "lib", "node_modules", "@agegr", "pi-web");
+	const global = join(BASE, "opt", "node", "lib", "node_modules", "@agegr", "pi-web");
 	const installed = context({ [join(global, "package.json")]: JSON.stringify({ name: "@agegr/pi-web" }), [join(global, ".next", "static", "chunks", "app", "layout-x.js")]: CHUNK });
 	assert.equal((await run(["web", "apply"], installed.context)).exitCode, 0);
-	const missing = context({}, { environment: { APPDATA: join("/", "appdata") } });
+	const missing = context({}, { environment: { APPDATA: join(BASE, "appdata") } });
 	const result = await run(["web", "apply"], missing.context);
 	assert.equal(result.exitCode, 1);
 	assert.equal(result.lines[0], "Pi Web was not found. Searched:");
 	assert.ok(result.lines.includes(`  ${global}`));
-	assert.ok(result.lines.includes(`  ${join("/", "appdata", "npm", "node_modules", "@agegr", "pi-web")}`));
+	assert.ok(result.lines.includes(`  ${join(BASE, "appdata", "npm", "node_modules", "@agegr", "pi-web")}`));
 	assert.deepEqual(missing.files.writes, []);
 });
 
@@ -84,9 +86,9 @@ test("T201 引数なし・知らないコマンド・--dir の値なし・余分
 });
 
 test("T202 --dir の ../ を含む相対パスは、絶対パスにした場所の package.json を確かめ、Pi Web でなければ書かない", async () => {
-	const elsewhere = join("/", "work", "other");
+	const elsewhere = join(BASE, "work", "other");
 	const { files, context: cli } = context({ [join(elsewhere, "package.json")]: JSON.stringify({ name: "other" }), [join(elsewhere, ".next", "static", "chunks", "app", "layout-abc.js")]: CHUNK, ...PI_WEB_FILES });
-	const result = await run(["web", "apply", "--dir", "../other"], { ...cli, cwd: join("/", "work", "pi-web") });
+	const result = await run(["web", "apply", "--dir", "../other"], { ...cli, cwd: join(BASE, "work", "pi-web") });
 	assert.deepEqual(result, { exitCode: 1, lines: [`${elsewhere} is not a Pi Web package.`] });
 	assert.deepEqual(files.writes, []);
 	const relative = await run(["web", "apply", "--dir", "pi-web"], cli);
@@ -110,7 +112,7 @@ test("T204 show --refresh は host なしで取得し、gemini-app は snapshot.
 	const calls: string[] = [];
 	const agy = JSON.stringify({ command: { data: { groups: [{ name: "Gemini Models", buckets: [{ window: "weekly", remaining_fraction: 0.5 }] }] } } });
 	const { context: cli } = context({ [join(STATE, "snapshot.json")]: JSON.stringify(SNAPSHOT) }, { run: async (command) => (calls.push(command), { stdout: agy }) });
-	cli.environment.PI_GEMINI_APP_DIR = join("/", "gemini");
+	cli.environment.PI_GEMINI_APP_DIR = join(BASE, "gemini");
 	const result = await run(["show", "--refresh", "--json"], cli);
 	const snapshot = JSON.parse(result.lines.join("\n"));
 	assert.equal(snapshot.providers["gemini-app"].windows[0].remainingPercent, 64);

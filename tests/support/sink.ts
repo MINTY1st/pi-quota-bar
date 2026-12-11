@@ -11,7 +11,9 @@ export interface SinkRun {
 }
 
 export function runSink(input: string | Buffer, environment: Record<string, string | undefined>): SinkRun {
-	const result = spawnSync(process.execPath, [SINK_PATH], { input, env: environment, encoding: "utf8", timeout: 20_000, maxBuffer: 4 * 1024 * 1024 });
+	// Windows の node は SystemRoot が無いと起動に失敗することがあるので、あれば引き継ぐ
+	const system = process.env.SystemRoot === undefined ? {} : { SystemRoot: process.env.SystemRoot };
+	const result = spawnSync(process.execPath, [SINK_PATH], { input, env: { ...system, ...environment }, encoding: "utf8", timeout: 20_000, maxBuffer: 4 * 1024 * 1024 });
 	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 

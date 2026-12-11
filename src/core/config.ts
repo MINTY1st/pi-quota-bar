@@ -43,9 +43,9 @@ type Problems = string[];
 
 const isObject = (value: unknown): value is Fields => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** POSIX の絶対パスか、Windows のドライブつき・UNC の絶対パス。実行する OS に依らず同じ判定にする */
+/** POSIX の絶対パスか、Windows のドライブつき・\ で始まる（UNC を含む）絶対パス。実行する OS に依らず同じ判定にする */
 export function isAbsolutePath(value: string): boolean {
-	return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\");
+	return value.startsWith("/") || value.startsWith("\\") || /^[A-Za-z]:[\\/]/.test(value);
 }
 
 const isSafePath = (value: string): boolean => value.length <= MAX_PATH_LENGTH && !/[\0\r\n]/.test(value) && isAbsolutePath(value);
