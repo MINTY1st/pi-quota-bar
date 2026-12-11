@@ -66,9 +66,9 @@ export const SETTINGS = {
 	maxItems: 8,
 	/** 自作の幾何図形（14×14、線だけ）。各社のロゴやロゴに似せた図形は使わない。差し替えるときはこの表だけを変える */
 	icons: {
-		"claude-code": { color: "var(--ansi-yellow, #d7a65a)", paths: ["M2.5 4L6 7L2.5 10", "M7.5 10.5H11.5"] },
-		"gemini-app": { color: "var(--ansi-blue, #6ea8fe)", paths: ["M1.8 7A3.2 3.2 0 1 0 8.2 7A3.2 3.2 0 1 0 1.8 7", "M5.8 7A3.2 3.2 0 1 0 12.2 7A3.2 3.2 0 1 0 5.8 7"] },
-		antigravity: { color: "var(--ansi-magenta, #c586c0)", paths: ["M7 9V2.5", "M4.2 5.2L7 2.5L9.8 5.2", "M3.5 11.5H10.5"] },
+		"claude-code": { color: "var(--ansi-yellow, #d7a65a)", paths: ["M7 1.5L7 12.5", "M1.5 7L12.5 7", "M3.1 3.1L10.9 10.9", "M10.9 3.1L3.1 10.9"] },
+		"gemini-app": { color: "var(--ansi-blue, #6ea8fe)", paths: ["M7 1.2C7.5 4.9 9.1 6.5 12.8 7C9.1 7.5 7.5 9.1 7 12.8C6.5 9.1 4.9 7.5 1.2 7C4.9 6.5 6.5 4.9 7 1.2Z"] },
+		antigravity: { color: "var(--ansi-magenta, #c586c0)", paths: ["M2.6 12.3L7 1.7L11.4 12.3", "M4.5 8.6H9.5"] },
 		generic: { color: "var(--text-muted, #a9a9b2)", paths: ["M2.5 9.5A4.5 4.5 0 0 1 11.5 9.5", "M7 9.5L9.2 6"] },
 	} as Record<string, { color: string; paths: string[] }>,
 	radius: 12,
