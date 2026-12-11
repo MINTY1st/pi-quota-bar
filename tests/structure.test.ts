@@ -33,3 +33,8 @@ test("T245 src のフォルダは決めた向きにだけ読み込み、bar.ts �
 	const bar = join(SOURCE, "pi-web", "bar.ts");
 	if (existsSync(bar)) assert.doesNotMatch(readFileSync(bar, "utf8"), /^\s*import\s/m);
 });
+
+test("T246 src の直下の .ts は cli.ts・extension.ts・index.ts だけである", () => {
+	const top = readdirSync(SOURCE).filter((name) => name.endsWith(".ts")).sort();
+	assert.deepEqual(top, ["cli.ts", "extension.ts", "index.ts"]);
+});
