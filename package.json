@@ -29,7 +29,8 @@
   "pi": {
     "extensions": [
       "./src/index.ts"
-    ]
+    ],
+    "image": "https://raw.githubusercontent.com/MINTY1st/pi-quota-bar/main/docs/claude-code.png"
   },
   "scripts": {
     "test": "node --experimental-strip-types --test tests/*.test.ts",
