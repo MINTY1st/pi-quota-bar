@@ -34,6 +34,7 @@ const CODEX_USAGE = {
 // 秘密の値の形をソースに書かないよう、実行時に組み立てる
 const DECOYS = {
 	token: ["ya", "29.", "verifyDecoyToken", "Q7xZ"].join(""),
+	codexToken: ["ey", "Jverify", ".", "decoyCodexToken", ".", "sig"].join(""),
 	refresh: ["1", "//", "0verifyDecoyRefresh"].join(""),
 	cookie: ["SID", "=", "verifyDecoyCookie"].join(""),
 	sessionId: "verify-decoy-session-91ab",
@@ -171,7 +172,7 @@ async function extensionChild() {
 	// ネットワークを使わないよう、拡張が読み込まれる前に fetch を偽物にする。使用量の URL にだけ答え、ほかは通信の失敗にする
 	const requests = [];
 	globalThis.fetch = async (url, init) => {
-		requests.push({ url: String(url), bearer: new Headers(init?.headers).get("authorization") === `Bearer ${DECOYS.token}`, redirect: init?.redirect ?? null });
+		requests.push({ url: String(url), bearer: new Headers(init?.headers).get("authorization") === `Bearer ${DECOYS.codexToken}`, redirect: init?.redirect ?? null });
 		if (String(url) !== CODEX_USAGE_URL) throw new TypeError("offline");
 		return new Response(JSON.stringify(CODEX_USAGE), { status: 200, headers: { "content-type": "application/json" } });
 	};
@@ -180,7 +181,7 @@ async function extensionChild() {
 	const context = {
 		hasUI: true,
 		ui: { setStatus: (key, text) => statuses.push([key, text ?? null]), notify: (message, type) => notices.push([message, type ?? null]) },
-		modelRegistry: { getProvider: (id) => (["claude-code", "gemini-app"].includes(id) ? { id } : undefined), getApiKeyForProvider: async () => DECOYS.token },
+		modelRegistry: { getProvider: (id) => (["claude-code", "gemini-app"].includes(id) ? { id } : undefined), getApiKeyForProvider: async (id) => (id === "openai-codex" ? DECOYS.codexToken : DECOYS.token) },
 	};
 	await handlers.session_start({}, context);
 	await commands.quota.handler("refresh", context);
@@ -204,7 +205,7 @@ function checkExtension(context) {
 	const report = outcome.notices.map(([message]) => message).pop() ?? "";
 	expect(context, /Claude ·[\s\S]*Fable Week +72%[\s\S]*Gemini ·[\s\S]*Week +60%[\s\S]*Antigravity ·[\s\S]*Claude\/GPT Week +23%[\s\S]*OpenAI ·[\s\S]*5h +66%[\s\S]*Week +95%/.test(report), "/quota must list the windows of the four providers");
 	const sent = outcome.requests ?? [];
-	expect(context, sent.length >= 1 && sent.every((request) => request.url === CODEX_USAGE_URL && request.bearer && request.redirect === "error"), "the only request must be the OpenAI usage URL, with the token and without following redirects");
+	expect(context, sent.length >= 1 && sent.every((request) => request.url === CODEX_USAGE_URL && request.bearer && request.redirect === "error"), "the only request must be the OpenAI usage URL, with the openai-codex token and without following redirects");
 	writeConfig(box.root, join(box.root, "bin", "missing-agy"));
 	const withoutAgy = extensionRun(context, box.root);
 	writeConfig(box.root, join(box.root, "bin", "agy"));

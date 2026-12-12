@@ -92,6 +92,7 @@ test("T229 おとりのトークン・例外・標準エラーで一巡させた
 	const shown = [...session.statuses.map(([, text]) => text ?? ""), ...session.notices.map(([message]) => message)].join("\n");
 	assert.match(shown, /Gemini · could not refresh \(GEMINI_FETCH_FAILED\)|Not shown/);
 	assert.match(shown, /AGY_FAILED/);
+	assert.match(shown, /CODEX_FETCH_FAILED/);
 	assertNoDecoys(shown, "UI");
 	assertNoDecoys(allFiles(state), "state");
 });

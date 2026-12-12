@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openAiCodexAdapter } from "../src/providers/openai-codex.ts";
-import { decoyToken, fakeContext } from "./support/fixtures.ts";
+import { createCollector } from "../src/core/collector.ts";
+import { emptySnapshot } from "../src/core/model.ts";
+import { configWith, decoyToken, fakeContext } from "./support/fixtures.ts";
 import type { FakeContextOptions } from "./support/fixtures.ts";
 
 const host = (token: string | undefined | Error) => ({
@@ -94,15 +96,17 @@ test("T287 枠の種類は limit_window_seconds で決める（1 日は d、約 
 	assert.equal(await kinds(undefined), "x");
 });
 
-test("T288 reset_at が無ければ今から reset_after_seconds 後を、どちらも無ければ null を、used_percent が無ければ残量 null を入れる", async () => {
+test("T288 reset_at が無ければ今から reset_after_seconds 後を、どちらも無ければ null を入れ、used_percent の無い枠は出さない", async () => {
 	const windows = await windowsOf({
 		primary_window: { used_percent: 20, limit_window_seconds: 18_000, reset_after_seconds: 600 },
-		secondary_window: { limit_window_seconds: 604_800 },
+		secondary_window: { used_percent: 50, limit_window_seconds: 604_800 },
 	});
 	assert.deepEqual(windows, [
 		{ kind: "5h", scope: undefined, remainingPercent: 80, resetsAt: 1_765_430_000_000 + 600_000, active: true },
-		{ kind: "wk", scope: undefined, remainingPercent: null, resetsAt: null, active: true },
+		{ kind: "wk", scope: undefined, remainingPercent: 50, resetsAt: null, active: true },
 	]);
+	const partial = await windowsOf({ primary_window: { used_percent: 20, limit_window_seconds: 18_000 }, secondary_window: { limit_window_seconds: 604_800 } });
+	assert.deepEqual(partial.map((entry) => entry.kind), ["5h"]);
 });
 
 test("T289 additional_rate_limits の枠を、limit_name を正規化した scope つきで足す", async () => {
@@ -122,9 +126,66 @@ test("T289 additional_rate_limits の枠を、limit_name を正規化した scop
 	]);
 });
 
-test("T290 rate_limit が null か無ければ、枠なしの ok を返す", async () => {
-	assert.deepEqual(await fetchWith({ request: answer({ plan_type: "free", rate_limit: null }) }).result, { kind: "ok", observedAt: 1_765_430_000_000, windows: [] });
-	assert.deepEqual(await fetchWith({ request: answer({}) }).result, { kind: "ok", observedAt: 1_765_430_000_000, windows: [] });
+test("T290 rate_limit が null、または primary と secondary がどちらも null なら、正規の「枠なし」として枠なしの ok を返す", async () => {
+	const empty = { kind: "ok", observedAt: 1_765_430_000_000, windows: [] };
+	assert.deepEqual(await fetchWith({ request: answer({ plan_type: "free", rate_limit: null }) }).result, empty);
+	assert.deepEqual(await fetchWith({ request: answer({ rate_limit: { allowed: true, primary_window: null, secondary_window: null } }) }).result, empty);
+	assert.deepEqual(await fetchWith({ request: answer({ rate_limit: null, additional_rate_limits: null }) }).result, empty);
+});
+
+test("T301 200 でも、使用量と分かる枠も正規の枠なしの印も無い本文は error CODEX_UNPARSEABLE にする", async () => {
+	const bodies = [
+		{},
+		{ error: { message: "no data" } },
+		{ detail: "Unauthorized" },
+		{ rate_limit: { new_primary: { percent: 35 } } },
+		{ rate_limit: { primary_window: { percent_used: 35, limit_window_seconds: 18_000 }, secondary_window: { percent_used: 5, limit_window_seconds: 604_800 } } },
+		{ rate_limit: "limited" },
+		{ rate_limit: { primary_window: null } },
+		{ additional_rate_limits: [{ limit_name: "x", rate_limit: { primary_window: { percent: 1 } } }] },
+	];
+	for (const body of bodies) assert.deepEqual(await fetchWith({ request: answer(body) }).result, { kind: "error", code: "CODEX_UNPARSEABLE" }, JSON.stringify(body));
+});
+
+test("T301 追加の枠だけが読めるときは、その枠で ok を返す", async () => {
+	const body = { rate_limit: null, additional_rate_limits: [{ limit_name: "model", rate_limit: { primary_window: usageWindow(25, 18_000, 60) } }] };
+	const result = await fetchWith({ request: answer(body) }).result;
+	assert.deepEqual(result.kind === "ok" && result.windows.map((entry) => [entry.kind, entry.scope, entry.remainingPercent]), [["5h", "model", 75]]);
+});
+
+test("T302 collector で、正常な取得の後に読めない 200 が来たら、前の枠を残してエラーを伝える", async () => {
+	let body: unknown = { rate_limit: { primary_window: usageWindow(34, 18_000, 3_600) } };
+	let now = NOW_SEC * 1000;
+	const { context } = fakeContext({ host: host(decoyToken()), request: async () => ({ status: 200, body: JSON.stringify(body) }) });
+	let stored = emptySnapshot();
+	const collector = createCollector({
+		adapters: [openAiCodexAdapter],
+		config: () => configWith({ providers: ["openai-codex"] }),
+		now: () => now,
+		store: { read: () => stored, write: (snapshot) => void (stored = snapshot) },
+		context,
+	});
+	collector.setHost(host(decoyToken()));
+	await collector.refresh();
+	assert.equal(collector.snapshot().providers["openai-codex"]?.windows[0]?.remainingPercent, 66);
+	body = { error: { message: "no data" } };
+	now += 301_000;
+	await collector.refresh();
+	const state = collector.snapshot().providers["openai-codex"]!;
+	assert.equal(state.status, "error");
+	assert.equal(state.errorCode, "CODEX_UNPARSEABLE");
+	assert.equal(state.failures, 1);
+	assert.equal(state.fetchedAt, NOW_SEC * 1000);
+	assert.deepEqual(state.windows.map((entry) => entry.remainingPercent), [66]);
+});
+
+test("T303 トークンは openai-codex のものだけを Pi に求める", async () => {
+	const asked: string[] = [];
+	const picky = { hasProvider: () => true, apiKey: async (id: string) => (asked.push(id), id === "openai-codex" ? "codex-token" : "other-token") };
+	const { result, calls } = fetchWith({ host: picky, request: answer({ rate_limit: null }) });
+	await result;
+	assert.deepEqual(asked, ["openai-codex"]);
+	assert.equal(calls.requests[0]!.headers.Authorization, "Bearer codex-token");
 });
 
 test("T291 401・403 は error CODEX_UNAUTHORIZED、そのほかの 2xx でない応答は CODEX_HTTP_<status> にする", async () => {

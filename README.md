@@ -20,7 +20,7 @@ Or from git:
 pi install git:github.com/MINTY1st/pi-quota-bar
 ```
 
-Then run `/reload` in Pi (or start a new session). Providers that are not installed or not signed in are skipped.
+Then run `/reload` in Pi (or start a new session). Providers that are not installed or not signed in are skipped. When you update from an older version, restart Pi (or Pi Web) instead: the fetcher is shared by the whole process and survives `/reload`, so a new provider appears only after a restart.
 
 ## Providers
 
@@ -105,7 +105,7 @@ State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`,
 - **Never read:** `auth.json`, Claude Code credentials, cookies, browser storage.
 - **Received:** the Gemini App token from Pi (kept in a local variable and passed only to `pi-gemini-app`'s quota function), the OpenAI (`openai-codex`) token from Pi (kept in a local variable and sent only in the `Authorization` header of the usage request; the ChatGPT account ID is read from the token and sent as `chatgpt-account-id`, as Codex CLI does), and Claude Code's status line input (the sink keeps only `rate_limits` numbers; session ID, paths, model and cost are dropped).
 - **Written:** the two state files (percentages, times, window kinds, error codes) and the fixed Pi Web script. Neither contains paths, accounts, tokens or session IDs.
-- **Network:** the only request the extension makes itself is the OpenAI usage request above, to one fixed URL, without following redirects, with a 12-second limit and a 256 KB limit on the answer. Only the limit numbers are kept; the plan, account and e-mail fields of the answer are dropped. Gemini App is queried by `pi-gemini-app`; Antigravity by `agy`. Set `providers` without `openai-codex` to turn the request off.
+- **Network:** the only request the extension makes itself is the OpenAI usage request above, to one fixed URL, without following redirects, with a 12-second limit and a 256 KB limit on the answer. Only the limit numbers, their reset times and the names of per-model limits (shortened to 24 characters) are kept; the plan, account and e-mail fields of the answer are dropped. Gemini App is queried by `pi-gemini-app`; Antigravity by `agy`. Set `providers` without `openai-codex` to turn the request off.
 - **Errors** are carried as short codes such as `AGY_TIMEOUT`; messages and stderr of the sources are discarded. Output of `/quota` and the CLI is also passed through a filter that masks token-shaped strings.
 - **Commands** run without a shell, with fixed arguments.
 - **The Pi Web script** reads only the status text, accepts a strict character set and escapes every value before it reaches the page.

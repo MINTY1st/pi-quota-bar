@@ -56,10 +56,10 @@ function resetOf(input: Record<string, unknown>, now: number): number | null {
 	return isFiniteNumber(input.reset_after_seconds) ? now + input.reset_after_seconds * 1000 : null;
 }
 
+/** used_percent の無い枠は出さない。キーが変わったときに「残量不明の枠」で成功扱いにしないため */
 function usageWindow(input: unknown, scope: string | undefined, now: number): QuotaWindow[] {
-	if (!isObject(input)) return [];
-	const used = isFiniteNumber(input.used_percent) ? input.used_percent : null;
-	return [window(kindOf(input.limit_window_seconds), scope, used === null ? null : 100 - used, resetOf(input, now))];
+	if (!isObject(input) || !isFiniteNumber(input.used_percent)) return [];
+	return [window(kindOf(input.limit_window_seconds), scope, 100 - input.used_percent, resetOf(input, now))];
 }
 
 function limitWindows(rateLimit: unknown, scope: string | undefined, now: number): QuotaWindow[] {
@@ -74,6 +74,13 @@ function windowsOf(payload: Record<string, unknown>, now: number): QuotaWindow[]
 	return [...limitWindows(payload.rate_limit, undefined, now), ...scoped];
 }
 
+/** 枠が無いことを API がはっきり示す形。rate_limit が null か、primary と secondary がどちらも null */
+function isExplicitlyEmpty(payload: Record<string, unknown>): boolean {
+	const rateLimit = payload.rate_limit;
+	if (rateLimit === null) return true;
+	return isObject(rateLimit) && rateLimit.primary_window === null && rateLimit.secondary_window === null;
+}
+
 function parseBody(body: string): Record<string, unknown> | undefined {
 	try {
 		const parsed: unknown = JSON.parse(body);
@@ -83,23 +90,28 @@ function parseBody(body: string): Record<string, unknown> | undefined {
 	}
 }
 
-async function fetchCodex(context: AdapterContext): Promise<AdapterResult> {
-	if (context.host === undefined) return { kind: "unavailable", reason: "NEEDS_HOST" };
-	const token = await tokenOf(context);
-	if (token === undefined) return { kind: "unavailable", reason: "NOT_SIGNED_IN" };
-	let status: number;
-	let body: string;
-	try {
-		({ status, body } = await context.request(USAGE_URL, { headers: headersOf(token), timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_BODY_BYTES, signal: context.signal }));
-	} catch (error) {
-		// 例外の message は見ない。トークンを含みうるので、決まった形のコードだけを残す
-		return { kind: "error", code: (error as { code?: unknown } | null)?.code === "ETIMEDOUT" ? "CODEX_TIMEOUT" : "CODEX_FETCH_FAILED" };
-	}
+/** 応答を結果にする。200 のエラー本文や形の変わった本文を「枠なし」の成功にすると、collector が前の値を消してしまう */
+function interpret(status: number, body: string, now: number): AdapterResult {
 	if (status === 401 || status === 403) return { kind: "error", code: "CODEX_UNAUTHORIZED" };
 	if (status < 200 || status > 299) return { kind: "error", code: `CODEX_HTTP_${status}` };
 	const parsed = parseBody(body);
 	if (parsed === undefined) return { kind: "error", code: "CODEX_UNPARSEABLE" };
-	return { kind: "ok", observedAt: context.now(), windows: windowsOf(parsed, context.now()) };
+	const windows = windowsOf(parsed, now);
+	if (windows.length === 0 && !isExplicitlyEmpty(parsed)) return { kind: "error", code: "CODEX_UNPARSEABLE" };
+	return { kind: "ok", observedAt: now, windows };
+}
+
+async function fetchCodex(context: AdapterContext): Promise<AdapterResult> {
+	if (context.host === undefined) return { kind: "unavailable", reason: "NEEDS_HOST" };
+	const token = await tokenOf(context);
+	if (token === undefined) return { kind: "unavailable", reason: "NOT_SIGNED_IN" };
+	try {
+		const { status, body } = await context.request(USAGE_URL, { headers: headersOf(token), timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_BODY_BYTES, signal: context.signal });
+		return interpret(status, body, context.now());
+	} catch (error) {
+		// 例外の message は見ない。トークンを含みうるので、決まった形のコードだけを残す
+		return { kind: "error", code: (error as { code?: unknown } | null)?.code === "ETIMEDOUT" ? "CODEX_TIMEOUT" : "CODEX_FETCH_FAILED" };
+	}
 }
 
 export const openAiCodexAdapter: QuotaAdapter = {
