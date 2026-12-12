@@ -104,3 +104,48 @@ test("T288 reset_at が無ければ今から reset_after_seconds 後を、どち
 		{ kind: "wk", scope: undefined, remainingPercent: null, resetsAt: null, active: true },
 	]);
 });
+
+test("T289 additional_rate_limits の枠を、limit_name を正規化した scope つきで足す", async () => {
+	const body = {
+		rate_limit: { primary_window: usageWindow(10, 18_000, 60) },
+		additional_rate_limits: [
+			{ limit_name: "GPT-6 Astra <pro>", metered_feature: "codex", rate_limit: { primary_window: usageWindow(40, 18_000, 120), secondary_window: usageWindow(70, 604_800, 240) } },
+			{ limit_name: "empty", rate_limit: null },
+			"broken",
+		],
+	};
+	const result = await fetchWith({ request: answer(body) }).result;
+	assert.deepEqual(result.kind === "ok" && result.windows, [
+		{ kind: "5h", scope: undefined, remainingPercent: 90, resetsAt: (NOW_SEC + 60) * 1000, active: true },
+		{ kind: "5h", scope: "GPT-6-Astra--pro-", remainingPercent: 60, resetsAt: (NOW_SEC + 120) * 1000, active: true },
+		{ kind: "wk", scope: "GPT-6-Astra--pro-", remainingPercent: 30, resetsAt: (NOW_SEC + 240) * 1000, active: true },
+	]);
+});
+
+test("T290 rate_limit が null か無ければ、枠なしの ok を返す", async () => {
+	assert.deepEqual(await fetchWith({ request: answer({ plan_type: "free", rate_limit: null }) }).result, { kind: "ok", observedAt: 1_765_430_000_000, windows: [] });
+	assert.deepEqual(await fetchWith({ request: answer({}) }).result, { kind: "ok", observedAt: 1_765_430_000_000, windows: [] });
+});
+
+test("T291 401・403 は error CODEX_UNAUTHORIZED、そのほかの 2xx でない応答は CODEX_HTTP_<status> にする", async () => {
+	for (const status of [401, 403]) assert.deepEqual(await fetchWith({ request: answer({ detail: "x" }, status) }).result, { kind: "error", code: "CODEX_UNAUTHORIZED" });
+	assert.deepEqual(await fetchWith({ request: answer("busy", 429) }).result, { kind: "error", code: "CODEX_HTTP_429" });
+	assert.deepEqual(await fetchWith({ request: answer("<html>", 502) }).result, { kind: "error", code: "CODEX_HTTP_502" });
+});
+
+test("T292 本文が JSON でないか、オブジェクトでなければ error CODEX_UNPARSEABLE を返す", async () => {
+	for (const body of ["<html>", "[]", "null", "42", ""]) assert.deepEqual(await fetchWith({ request: answer(body) }).result, { kind: "error", code: "CODEX_UNPARSEABLE" }, body);
+});
+
+test("T293 通信の例外は、code が ETIMEDOUT なら CODEX_TIMEOUT、それ以外は CODEX_FETCH_FAILED にし、トークンを結果に出さない", async () => {
+	const token = decoyToken();
+	const failing = (code: unknown) => async () => {
+		throw Object.assign(new Error(`failed with Bearer ${token}`), { code });
+	};
+	assert.deepEqual(await fetchWith({ host: host(token), request: failing("ETIMEDOUT") }).result, { kind: "error", code: "CODEX_TIMEOUT" });
+	for (const code of ["EFAILED", "TOO_LARGE", `Bearer ${token}`, undefined]) {
+		const result = await fetchWith({ host: host(token), request: failing(code) }).result;
+		assert.deepEqual(result, { kind: "error", code: "CODEX_FETCH_FAILED" }, String(code));
+		assert.ok(!JSON.stringify(result).includes("decoyTokenValue"));
+	}
+});

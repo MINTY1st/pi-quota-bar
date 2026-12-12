@@ -5,6 +5,7 @@ import { createCollector, sharedCollector } from "./core/collector.ts";
 import { configPath, loadConfig, stateDirectory } from "./core/config.ts";
 import type { QuotaConfig } from "./core/config.ts";
 import { createFileAccess } from "./core/files.ts";
+import { httpGet } from "./core/http.ts";
 import { runCommand } from "./core/run.ts";
 import { readSnapshot, writeSnapshot } from "./core/store.ts";
 import { createExtension } from "./extension.ts";
@@ -44,6 +45,7 @@ const collector = () =>
 				readFile: (path, maxBytes) => files.read(path, maxBytes),
 				run: runCommand,
 				importModule: (path) => import(pathToFileURL(path).href),
+				request: httpGet,
 			},
 			timers: { setInterval: (callback, milliseconds) => setInterval(callback, milliseconds), clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>) },
 		}),

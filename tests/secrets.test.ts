@@ -61,6 +61,7 @@ function extensionWith(state: string) {
 				throw Object.assign(new Error(`agy: ${DECOYS.refresh} ${DECOYS.userPath}`), { code: "EFAILED", stderr: DECOYS.cookie });
 			},
 			importModule: async (path) => (path.endsWith("quota.mjs") ? { decodeUsageInfo: () => ({ usageRows: [] }) } : { fetchGoogleUsageInfo: async () => Promise.reject(failure) }),
+			request: async () => Promise.reject(failure),
 		},
 	});
 	const host = fakeHost();
@@ -130,14 +131,21 @@ function sourceFiles(): Array<{ name: string; text: string }> {
 	return readdirSync(SOURCE, { recursive: true }).map(String).filter((name) => /\.(ts|mjs)$/.test(name)).map((name) => ({ name: name.split("\\").join("/"), text: readFileSync(join(SOURCE, name), "utf8") }));
 }
 
-test("T232 src のコードは資格情報のファイルと Cookie を参照せず、通信の API を使わない", () => {
+test("T232 T299 src のコードは資格情報のファイルと Cookie を参照せず、通信の API を使うのは core/http.ts だけである", () => {
 	for (const { name, text } of sourceFiles()) {
 		for (const word of ["auth.json", ".credentials", "Cookie"]) assert.ok(!text.includes(word), `${name}: ${word}`);
+		if (name === "core/http.ts") continue;
 		// 式の中で呼ぶ fetch( だけを探す（アダプタの fetch メソッドの宣言と .fetch( の呼び出しは除く）
 		assert.doesNotMatch(text, /(?:[=(,;!?&|]|\breturn|\bawait)[ \t]*fetch\(/, name);
 		assert.doesNotMatch(text, /globalThis\.fetch|XMLHttpRequest|WebSocket/, name);
 		assert.doesNotMatch(text, /node:(http|https|http2|net)\b/, name);
 	}
+});
+
+test("T299 src に書いた送り先の URL は、OpenAI の使用量の 1 つだけである", () => {
+	const urls = sourceFiles().flatMap(({ name, text }) => [...text.matchAll(/https?:\/\/[^\s"'`]+/g)].map((match) => `${name} ${match[0]}`));
+	const requested = urls.filter((entry) => !/ (https:\/\/api\.openai\.com\/auth)$/.test(entry));
+	assert.deepEqual(requested, ["providers/openai-codex.ts https://chatgpt.com/backend-api/wham/usage"]);
 });
 
 test("T233 child_process を使うのは run の実装（core/run.ts）だけで、exec・execSync・shell: true を使わない", () => {

@@ -1,4 +1,5 @@
 // OpenAI（ChatGPT のサブスクの Codex の枠）: Pi が持つ openai-codex のトークンで、Codex CLI と同じ使用量の API を読む
+import { normalizeScope } from "../core/model.ts";
 import type { QuotaWindow } from "../core/model.ts";
 import { window } from "./adapter.ts";
 import type { AdapterContext, AdapterResult, QuotaAdapter } from "./adapter.ts";
@@ -55,24 +56,50 @@ function resetOf(input: Record<string, unknown>, now: number): number | null {
 	return isFiniteNumber(input.reset_after_seconds) ? now + input.reset_after_seconds * 1000 : null;
 }
 
-function usageWindow(input: unknown, now: number): QuotaWindow[] {
+function usageWindow(input: unknown, scope: string | undefined, now: number): QuotaWindow[] {
 	if (!isObject(input)) return [];
 	const used = isFiniteNumber(input.used_percent) ? input.used_percent : null;
-	return [window(kindOf(input.limit_window_seconds), undefined, used === null ? null : 100 - used, resetOf(input, now))];
+	return [window(kindOf(input.limit_window_seconds), scope, used === null ? null : 100 - used, resetOf(input, now))];
 }
 
-function windowsOf(rateLimit: unknown, now: number): QuotaWindow[] {
+function limitWindows(rateLimit: unknown, scope: string | undefined, now: number): QuotaWindow[] {
 	if (!isObject(rateLimit)) return [];
-	return [...usageWindow(rateLimit.primary_window, now), ...usageWindow(rateLimit.secondary_window, now)];
+	return [...usageWindow(rateLimit.primary_window, scope, now), ...usageWindow(rateLimit.secondary_window, scope, now)];
+}
+
+/** 全体の枠（rate_limit）と、モデルなどごとの枠（additional_rate_limits）。code_review_rate_limit はレビュー機能だけの枠なので出さない */
+function windowsOf(payload: Record<string, unknown>, now: number): QuotaWindow[] {
+	const additional = Array.isArray(payload.additional_rate_limits) ? payload.additional_rate_limits.filter(isObject) : [];
+	const scoped = additional.flatMap((entry) => limitWindows(entry.rate_limit, normalizeScope(entry.limit_name), now));
+	return [...limitWindows(payload.rate_limit, undefined, now), ...scoped];
+}
+
+function parseBody(body: string): Record<string, unknown> | undefined {
+	try {
+		const parsed: unknown = JSON.parse(body);
+		return isObject(parsed) ? parsed : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 async function fetchCodex(context: AdapterContext): Promise<AdapterResult> {
 	if (context.host === undefined) return { kind: "unavailable", reason: "NEEDS_HOST" };
 	const token = await tokenOf(context);
 	if (token === undefined) return { kind: "unavailable", reason: "NOT_SIGNED_IN" };
-	const { body } = await context.request(USAGE_URL, { headers: headersOf(token), timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_BODY_BYTES, signal: context.signal });
-	const parsed = JSON.parse(body) as Record<string, unknown>;
-	return { kind: "ok", observedAt: context.now(), windows: windowsOf(parsed.rate_limit, context.now()) };
+	let status: number;
+	let body: string;
+	try {
+		({ status, body } = await context.request(USAGE_URL, { headers: headersOf(token), timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_BODY_BYTES, signal: context.signal }));
+	} catch (error) {
+		// 例外の message は見ない。トークンを含みうるので、決まった形のコードだけを残す
+		return { kind: "error", code: (error as { code?: unknown } | null)?.code === "ETIMEDOUT" ? "CODEX_TIMEOUT" : "CODEX_FETCH_FAILED" };
+	}
+	if (status === 401 || status === 403) return { kind: "error", code: "CODEX_UNAUTHORIZED" };
+	if (status < 200 || status > 299) return { kind: "error", code: `CODEX_HTTP_${status}` };
+	const parsed = parseBody(body);
+	if (parsed === undefined) return { kind: "error", code: "CODEX_UNPARSEABLE" };
+	return { kind: "ok", observedAt: context.now(), windows: windowsOf(parsed, context.now()) };
 }
 
 export const openAiCodexAdapter: QuotaAdapter = {
