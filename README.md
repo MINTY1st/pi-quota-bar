@@ -4,6 +4,10 @@ A [Pi](https://github.com/earendil-works/pi) extension that shows how much usage
 
 A ring turns yellow at 25% or less and red at 10% or less, and fades when its data is older than `staleAfterSec` or could not be refreshed.
 
+<img src="https://raw.githubusercontent.com/MINTY1st/pi-quota-bar/main/docs/claude-code.png" alt="Pi Web's status bar with three rings at the bottom right; hovering the Claude ring opens a panel with the 5-hour, weekly and per-model weekly limits, a bar and the time until reset for each" width="400"> <img src="https://raw.githubusercontent.com/MINTY1st/pi-quota-bar/main/docs/antigravity.png" alt="The panel of the Antigravity ring: Gemini and Claude/GPT limits for 5 hours and a week; the Claude/GPT weekly bar is yellow at 22%" width="400">
+
+The panels of Claude Code and Antigravity in Pi Web. The yellow arc on the Antigravity ring is its weekly Claude/GPT limit, at 22%.
+
 ## Install
 
 ```sh
@@ -135,6 +139,27 @@ node scripts/verify.mjs run patch
 ```
 
 `verify.mjs run` uses a temporary home, config and state directory, a fake `agy`, a fake `pi-gemini-app`, a fake Pi Web and a fake DOM, and makes no network requests. Setting `PI_QUOTA_BAR_VERIFY_BREAK=<check>` makes one expectation of that check fail on purpose, to confirm that failures are reported.
+
+## Publishing
+
+An owner-pushed `vX.Y.Z` tag triggers [the publishing workflow](.github/workflows/publish.yml).
+The tagged commit must be in `main`, and the tag, manifest, and lockfile versions must match.
+Tests, type checks and `verify.mjs run` run without publishing credentials; a separate job publishes the verified tarball with provenance.
+After the package is published, a third job creates the GitHub Release for the tag with generated notes.
+
+One-time npm setup: npm cannot publish the first version of a package through Trusted Publishing, so publish it once manually.
+Then, in the package's **Settings → Trusted Publisher**, select GitHub Actions, set the owner and repository to this repository,
+and enter `publish.yml` as the workflow filename. Leave the environment name empty. No npm token or GitHub secret is needed afterwards.
+
+```sh
+git switch main
+git pull --ff-only origin main
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+Only stable versions are supported. Existing npm versions cannot be overwritten.
+Do not push a release tag until the trusted publisher is configured.
 
 ## License
 
