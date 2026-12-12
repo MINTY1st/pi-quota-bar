@@ -5,6 +5,8 @@ import { MARKER_START } from "../src/pi-web/patch.ts";
 import { configWith } from "./support/fixtures.ts";
 import { command, fakeSession, harness, LAYOUT, okResult, PI_WEB, settle, staticAdapter } from "./support/extension-harness.ts";
 
+// Pi Web はキーが command:/… のステータスを、その命令を送るボタンにする。拡張がカスタムフッターを持つ画面でも、残るのはこのボタンだけ
+const KEY = "command:/quota";
 const lastStatus = (session: ReturnType<typeof fakeSession>) => session.statuses[session.statuses.length - 1];
 
 test("T205 読み込みで /quota を登録し、session_start・turn_end・session_shutdown を購読する", () => {
@@ -44,8 +46,18 @@ test("T209 Pi Web の中で適用が ready のとき、ステータスにワイ�
 	await settle();
 	assert.ok(files.stored.get(LAYOUT)!.includes(MARKER_START));
 	const [key, text] = lastStatus(session)!;
-	assert.equal(key, "quota-bar");
+	assert.equal(key, KEY);
 	assert.match(text!, /^qb1 lang=en ring=lowest stale=1800 \| claude-code n=Claude s=ok t=\d+ 5h=46@\d+ \| gemini-app n=Gemini s=ok .* \| antigravity /);
+});
+
+test("T281 ステータスのキーは command:/quota（Pi Web が /quota を送るボタンにし、カスタムフッターの下でも消さない）", async () => {
+	const { host } = harness({ piWeb: true });
+	const session = fakeSession();
+	await host.emit("session_start", session.context);
+	await settle();
+	assert.ok(session.statuses.length > 0);
+	assert.ok(session.statuses.every(([key]) => key === "command:/quota"));
+	assert.deepEqual([...host.commands.keys()], ["quota"]);
 });
 
 test("T210 ターミナル（Pi Web でない）では、ステータスに要約の 1 行を出す", async () => {
@@ -53,7 +65,7 @@ test("T210 ターミナル（Pi Web でない）では、ステータスに要�
 	const session = fakeSession();
 	await host.emit("session_start", session.context);
 	await settle();
-	assert.deepEqual(lastStatus(session), ["quota-bar", "Quota: Claude 46% · Gemini 60% · Antigravity 23%"]);
+	assert.deepEqual(lastStatus(session), [KEY, "Quota: Claude 46% · Gemini 60% · Antigravity 23%"]);
 });
 
 test("T211 Pi Web の中で適用が failed か disabled のとき、要約の 1 行を出す", async () => {
@@ -79,12 +91,12 @@ test("T212 statusText が偽で、ワイヤ文字列も出せないとき、ス�
 	assert.ok(session.statuses.every(([, text]) => text === undefined));
 });
 
-test("T213 表示するプロバイダが 0 個のとき、setStatus(quota-bar, undefined) を呼ぶ", async () => {
+test("T213 表示するプロバイダが 0 個のとき、setStatus(command:/quota, undefined) を呼ぶ", async () => {
 	const { host } = harness({ config: configWith({ providers: [] }) });
 	const session = fakeSession();
 	await host.emit("session_start", session.context);
 	await settle();
-	assert.deepEqual(session.statuses, [["quota-bar", undefined]]);
+	assert.deepEqual(session.statuses, [[KEY, undefined]]);
 });
 
 test("T214 スナップショットが変わるとステータスを出し直し、文字列が同じなら setStatus を呼ばない", async () => {
@@ -123,7 +135,7 @@ test("T216 session_shutdown で購読をやめ、ステータスを消し、そ�
 	await settle();
 	await host.emit("turn_end", session.context);
 	await host.emit("session_shutdown", session.context);
-	assert.deepEqual(lastStatus(session), ["quota-bar", undefined]);
+	assert.deepEqual(lastStatus(session), [KEY, undefined]);
 	const count = session.statuses.length;
 	await collector.refresh();
 	assert.equal(session.statuses.length, count);

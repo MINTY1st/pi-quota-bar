@@ -52,7 +52,7 @@ When Pi runs inside [Pi Web](https://www.npmjs.com/package/@agegr/pi-web), the e
 - `/quota web remove` removes the script; `/quota web status` tells whether it is there.
 - Updating Pi Web replaces the chunk and drops the script. The next session adds it again.
 - It can be used together with [`pi-todo-timeline`](https://www.npmjs.com/package/@minty1st/pi-todo-timeline), which adds its own script to the same chunk. Each extension keeps its block in place, so they do not rewrite each other.
-- Pi Web shows extension statuses only for an open session. If another extension sets a custom footer, Pi Web hides the statuses and no rings appear; `/quota` still works.
+- Pi Web shows extension statuses only for an open session. The extension publishes its status under the key `command:/quota`, which Pi Web draws as a button that sends `/quota`; the script hides that button and puts the rings right after it. Pi Web 0.22 and later keep only such command buttons when another extension sets a custom footer (`ctx.ui.setFooter`), so the rings stay. A custom footer that prints every extension status (`footerData.getExtensionStatuses()`) also prints the raw `qb1 …` text; have it skip the `command:/quota` key.
 - Set `webPatch` to `false` to never add the script. The status line then shows the one-line summary.
 
 ## `/quota` and the CLI
@@ -117,7 +117,7 @@ State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`,
 
 ## Limitations
 
-- The rings depend on Pi Web's class names (`.extension-status-item`, verified with Pi Web 0.22.0). If they change, the raw status text (`qb1 …`) shows instead; `/quota` keeps working.
+- The rings depend on Pi Web's class names (`.extension-status-item`, `.extension-status-command`) and its `command:` status keys (verified with Pi Web 0.20.0, 0.22.0 and 0.22.1, with and without a custom footer). If they change, the raw status text (`qb1 …`) shows instead; `/quota` keeps working.
 - Gemini App relies on internal functions of `pi-gemini-app` (verified with 0.1.17). If they change, Gemini App shows `GEMINI_INCOMPATIBLE` and the other providers continue.
 - Per-model windows (for example a separate weekly limit for one model) appear only when the source reports them.
 - Claude Code reports limits only in TUI mode and only after the first response.

@@ -1,6 +1,6 @@
 {
   "name": "@minty1st/pi-quota-bar",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pi extension. Shows the remaining usage quota of Claude Code, Gemini App and Antigravity as rings in the Pi Web status bar, and as one line in the terminal.",
   "type": "module",
   "license": "MIT",

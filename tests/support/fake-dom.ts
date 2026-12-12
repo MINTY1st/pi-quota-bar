@@ -124,6 +124,25 @@ export class FakeNode {
 		return child;
 	}
 
+	/** 自分のすぐ後ろに node を入れる（Element.after の 1 引数の形） */
+	after(node: FakeNode): void {
+		const parent = this.parentNode;
+		if (parent === null) return;
+		node.remove();
+		node.parentNode = parent;
+		parent.childNodes.splice(parent.childNodes.indexOf(this) + 1, 0, node);
+	}
+
+	get nextElementSibling(): FakeNode | null {
+		const siblings = this.parentNode?.children ?? [];
+		return siblings[siblings.indexOf(this) + 1] ?? null;
+	}
+
+	get previousElementSibling(): FakeNode | null {
+		const siblings = this.parentNode?.children ?? [];
+		return siblings[siblings.indexOf(this) - 1] ?? null;
+	}
+
 	remove(): void {
 		if (this.parentNode === null) return;
 		this.parentNode.childNodes = this.parentNode.childNodes.filter((child) => child !== this);
@@ -348,6 +367,21 @@ export class FakeDom {
 		const item = line.appendChild(this.createElement("span"));
 		item.className = "extension-status-item";
 		item.appendChild(this.createElement("span")).textContent = text;
+		return item;
+	}
+
+	/**
+	 * キーが command:/… のステータス（Pi Web 0.20 以降）。React はボタンを描き、ラベルを文字のノードとして直に入れる。
+	 * カスタムフッター（setFooter）があると Pi Web 0.22 以降はこれだけを描く
+	 */
+	addCommandItem(label: string): FakeNode {
+		const probe = this.addStatusItem("");
+		const line = probe.parentNode!;
+		probe.remove();
+		const item = line.appendChild(this.createElement("button"));
+		item.className = "extension-status-item extension-status-command";
+		item.setAttribute("type", "button");
+		item.textContent = label;
 		return item;
 	}
 }
