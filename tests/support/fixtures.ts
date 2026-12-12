@@ -33,12 +33,18 @@ export interface FakeContextOptions {
 	host?: AdapterContext["host"];
 	run?: AdapterContext["run"];
 	importModule?: AdapterContext["importModule"];
+	request?: AdapterContext["request"];
 }
 
 /** AdapterContext の偽物。呼び出しを記録する */
 export function fakeContext(options: FakeContextOptions = {}) {
 	const files = new Map(Object.entries(options.files ?? {}));
-	const calls = { read: [] as string[], run: [] as Array<{ command: string; commandArguments: readonly string[]; timeoutMs: number }>, imports: [] as string[] };
+	const calls = {
+		read: [] as string[],
+		run: [] as Array<{ command: string; commandArguments: readonly string[]; timeoutMs: number }>,
+		imports: [] as string[],
+		requests: [] as Array<{ url: string; headers: Record<string, string>; timeoutMs: number; maxBytes: number }>,
+	};
 	const context: AdapterContext = {
 		now: () => NOW,
 		environment: options.environment ?? {},
@@ -59,6 +65,11 @@ export function fakeContext(options: FakeContextOptions = {}) {
 			calls.imports.push(path);
 			if (options.importModule === undefined) throw new Error(`no module ${path}`);
 			return options.importModule(path);
+		},
+		request: async (url, requestOptions) => {
+			calls.requests.push({ url, headers: requestOptions.headers, timeoutMs: requestOptions.timeoutMs, maxBytes: requestOptions.maxBytes });
+			if (options.request === undefined) throw Object.assign(new Error("offline"), { code: "EFAILED" });
+			return options.request(url, requestOptions);
 		},
 		host: options.host,
 		signal: new AbortController().signal,

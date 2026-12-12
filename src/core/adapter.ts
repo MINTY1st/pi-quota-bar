@@ -7,6 +7,13 @@ export interface RunOptions {
 	maxBytes: number;
 }
 
+export interface RequestOptions {
+	headers: Record<string, string>;
+	timeoutMs: number;
+	maxBytes: number;
+	signal: AbortSignal;
+}
+
 export interface HostAccess {
 	hasProvider(id: string): boolean;
 	apiKey(id: string): Promise<string | undefined>;
@@ -23,6 +30,8 @@ export interface AdapterContext {
 	/** シェルを介さずに実行する。失敗は code（"ENOENT" | "ETIMEDOUT" | "EFAILED"）を持つ例外 */
 	run(command: string, commandArguments: readonly string[], options: RunOptions): Promise<{ stdout: string }>;
 	importModule(path: string): Promise<unknown>;
+	/** HTTPS の GET。失敗は code（"ETIMEDOUT" | "TOO_LARGE" | "EFAILED"）だけを持つ例外 */
+	request(url: string, options: RequestOptions): Promise<{ status: number; body: string }>;
 	/** Pi の中で動いているときだけある */
 	host: HostAccess | undefined;
 	signal: AbortSignal;

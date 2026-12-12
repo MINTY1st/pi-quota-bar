@@ -71,8 +71,8 @@ test("T139 ringSvg は、知っている id にそのアイコンを、知らな
 	assert.match(ringSvg(provider({ id: "codex" }), ring), /data-qb-icon="generic"/);
 });
 
-test("T140 アイコンの表は 4 つで、どのパスも数字と SVG のパスの命令だけから成り、外部の参照を含まない", () => {
-	assert.deepEqual(Object.keys(SETTINGS.icons).sort(), ["antigravity", "claude-code", "gemini-app", "generic"]);
+test("T140 T300 アイコンの表は 5 つで、どのパスも数字と SVG のパスの命令だけから成り、外部の参照を含まない", () => {
+	assert.deepEqual(Object.keys(SETTINGS.icons).sort(), ["antigravity", "claude-code", "gemini-app", "generic", "openai-codex"]);
 	for (const [key, icon] of Object.entries(SETTINGS.icons)) {
 		assert.ok(icon.paths.length > 0, key);
 		for (const path of icon.paths) assert.match(path, /^[MLHVACZmlhvacz0-9 .,-]+$/, `${key}: ${path}`);

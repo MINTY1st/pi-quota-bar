@@ -156,7 +156,7 @@ async function handleCommand(session: Session, argumentText: string, context: Ho
 export function createExtension(options: ExtensionOptions): (host: QuotaHost) => void {
 	return (host) => {
 		const { config, problems } = options.loadConfig();
-		const description = "Show the remaining usage quota of Claude Code, Gemini App and Antigravity";
+		const description = "Show the remaining usage quota of Claude Code, Gemini App, Antigravity and OpenAI";
 		if (!config.enabled) {
 			host.registerCommand("quota", { description, handler: async (_argumentText, context) => context.ui.notify(DISABLED, "info") });
 			return;

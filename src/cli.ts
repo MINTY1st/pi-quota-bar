@@ -6,6 +6,7 @@ import { createCollector } from "./core/collector.ts";
 import { configPath, loadConfig, stateDirectory } from "./core/config.ts";
 import type { QuotaConfig } from "./core/config.ts";
 import { createFileAccess } from "./core/files.ts";
+import { httpGet } from "./core/http.ts";
 import type { FileAccess } from "./core/files.ts";
 import type { Snapshot } from "./core/model.ts";
 import { runCommand } from "./core/run.ts";
@@ -75,11 +76,11 @@ function web(action: Action, directory: string | undefined, context: CliContext)
 	return { exitCode: result.exitCode, lines: result.lines };
 }
 
-/** host の無い取得。gemini-app は NEEDS_HOST になり、snapshot.json に残っている値を使う */
+/** host の無い取得。gemini-app と openai-codex は NEEDS_HOST になり（通信しない）、snapshot.json に残っている値を使う */
 async function refreshed(context: CliContext, config: QuotaConfig, directory: string): Promise<{ snapshot: Snapshot; unavailable: ReadonlyMap<string, UnavailableReason> }> {
 	const store = { read: () => readSnapshot(context.files, directory), write: (snapshot: Snapshot) => writeSnapshot(context.files, directory, snapshot) };
 	const readFile = (path: string, maxBytes: number) => context.files.read(path, maxBytes);
-	const adapterContext = { environment: context.environment, homeDirectory: context.homeDirectory, stateDirectory: directory, readFile, run: context.run, importModule: context.importModule };
+	const adapterContext = { environment: context.environment, homeDirectory: context.homeDirectory, stateDirectory: directory, readFile, run: context.run, importModule: context.importModule, request: httpGet };
 	const collector = createCollector({ adapters: ADAPTERS, config: () => config, now: context.now, store, context: adapterContext });
 	await collector.refresh({ force: true });
 	return { snapshot: collector.snapshot(), unavailable: collector.unavailable() };

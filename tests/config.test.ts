@@ -9,7 +9,7 @@ test("T001 設定ファイルが無ければ、すべて既定値で problems �
 	const result = parseConfig(undefined);
 	assert.deepEqual(result.config, DEFAULT_CONFIG);
 	assert.deepEqual(result.problems, []);
-	assert.deepEqual(DEFAULT_CONFIG.providers, ["claude-code", "gemini-app", "antigravity"]);
+	assert.deepEqual(DEFAULT_CONFIG.providers, ["claude-code", "gemini-app", "antigravity", "openai-codex"]);
 	assert.equal(DEFAULT_CONFIG.claudeCode.autoStatusLine, true);
 });
 

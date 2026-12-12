@@ -99,7 +99,7 @@ export function harness(overrides: HarnessOptions = {}) {
 			config: () => config,
 			now: () => clock.now,
 			store: { read: () => disk.value, write: (snapshot) => void (disk.value = snapshot) },
-			context: { environment: {}, homeDirectory: HOME, stateDirectory: STATE, readFile: () => undefined, run: async () => ({ stdout: "" }), importModule: async () => ({}) },
+			context: { environment: {}, homeDirectory: HOME, stateDirectory: STATE, readFile: () => undefined, run: async () => ({ stdout: "" }), importModule: async () => ({}), request: async () => ({ status: 200, body: "" }) },
 		});
 	const environment = overrides.environment ?? {};
 	const options: ExtensionOptions = {
