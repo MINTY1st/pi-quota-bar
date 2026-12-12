@@ -44,7 +44,7 @@ function harness(adapters: QuotaAdapter[], overrides: { config?: QuotaConfig; di
 				disk.value = structuredClone(snapshot);
 			},
 		},
-		context: { environment: {}, homeDirectory: HOME, stateDirectory: STATE, readFile: () => undefined, run: async () => ({ stdout: "" }), importModule: async () => ({}) },
+		context: { environment: {}, homeDirectory: HOME, stateDirectory: STATE, readFile: () => undefined, run: async () => ({ stdout: "" }), importModule: async () => ({}), request: async () => ({ status: 200, body: "" }) },
 		timers: {
 			setInterval: () => {
 				timers.started += 1;
