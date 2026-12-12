@@ -29,7 +29,9 @@ export interface ExtensionOptions {
 	timers: { setTimeout(callback: () => void, milliseconds: number): unknown; clearTimeout(handle: unknown): void };
 }
 
-const STATUS_KEY = "quota-bar";
+// Pi Web はキーが command:/… のステータスを、その命令を送るボタンにする。0.22 以降、拡張がカスタムフッター（setFooter）を
+// 持つ画面では、ふつうのステータスは棚から消え、このボタンだけが残る。ターミナルのフッターはキーを見ず、文字だけを出す
+const STATUS_KEY = "command:/quota";
 const TURN_END_DELAY_MS = 1500;
 const USAGE = "Usage: /quota [refresh|web apply|web remove|web status]\n  (no argument)  show the remaining quota\n  refresh        fetch now, then show\n  web …          add, remove or check the ring script in Pi Web";
 const DISABLED = "pi-quota-bar is disabled in its config (enabled: false).";

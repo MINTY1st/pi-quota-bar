@@ -86,6 +86,8 @@ export const SETTINGS = {
 	css: [
 		".extension-status-item[data-pi-quota-bar] > :not(.pi-quota-bar) { display: none }",
 		".extension-status-item[data-pi-quota-bar] { display: inline-flex; align-items: center; padding: 0 8px }",
+		".extension-status-item.extension-status-command[data-pi-quota-bar] { display: none !important }",
+		".pi-quota-bar[data-qb-beside] { display: inline-flex; align-items: center; padding: 0 8px }",
 		".pi-quota-bar .qb-pill { display: inline-flex; gap: 2px; align-items: center }",
 		".pi-quota-bar .qb-ring { display: inline-flex; padding: 1px; margin: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; line-height: 0 }",
 		".pi-quota-bar .qb-ring:hover, .pi-quota-bar .qb-ring[aria-expanded=true] { background: var(--bg-hover, #2e2e2e) }",
@@ -330,8 +332,14 @@ export function ensureStyle(view: BarView): void {
 	doc.head.appendChild(style);
 }
 
-/** React が描いた子（自分の span 以外の最初の子）の文字 */
+/** キーが command:/… のステータスのボタン。React がラベルを文字のノードとして直に入れるので、中には足さず、すぐ後ろに置く */
+export function isCommandItem(item: Element): boolean {
+	return item.classList.contains("extension-status-command");
+}
+
+/** React が描いた子（自分の span 以外の最初の子）の文字。コマンドのボタンはラベルそのもの */
 export function sourceText(item: Element): string {
+	if (isCommandItem(item)) return item.textContent || "";
 	for (let index = 0; index < item.children.length; index++) {
 		const child = item.children[index];
 		if (!child.classList.contains("pi-quota-bar")) return child.textContent || "";
@@ -340,6 +348,10 @@ export function sourceText(item: Element): string {
 }
 
 export function ownBar(item: Element): Element | null {
+	if (isCommandItem(item)) {
+		const next = item.nextElementSibling;
+		return next && next.classList.contains("pi-quota-bar") && next.hasAttribute("data-qb-beside") ? next : null;
+	}
 	for (let index = 0; index < item.children.length; index++) {
 		if (item.children[index].classList.contains("pi-quota-bar")) return item.children[index];
 	}
@@ -352,7 +364,7 @@ export function restoreItem(item: Element): void {
 	item.removeAttribute("data-pi-quota-bar");
 }
 
-/** React が描いた要素に行うのは、属性 1 つの追加と、末尾への子 1 つの追加だけ */
+/** React が描いた要素に行うのは、属性 1 つの追加と、末尾への子 1 つ（コマンドのボタンならすぐ後ろへの兄弟 1 つ）の追加だけ */
 export function renderItem(view: BarView, state: BarState, item: Element, model: BarModel): void {
 	const now = view.Date.now();
 	if (item.getAttribute("data-pi-quota-bar") !== "1") item.setAttribute("data-pi-quota-bar", "1");
@@ -360,7 +372,10 @@ export function renderItem(view: BarView, state: BarState, item: Element, model:
 	if (!bar) {
 		bar = view.document.createElement("span");
 		bar.className = "pi-quota-bar";
-		item.appendChild(bar);
+		if (isCommandItem(item)) {
+			bar.setAttribute("data-qb-beside", "1");
+			item.after(bar);
+		} else item.appendChild(bar);
 	}
 	const html = barHtml(model, now);
 	if (bar.qbHtml !== html || bar.innerHTML === "") {
@@ -384,9 +399,19 @@ export function scan(view: BarView, state: BarState): void {
 			renderItem(view, state, item, model);
 		} else if (item.hasAttribute("data-pi-quota-bar")) restoreItem(item);
 	}
+	removeStrays(view);
 	if (state.openId !== "" && !state.providers[state.openId]) closePopover(view, state);
 	else if (state.openId !== "") renderPopover(view, state);
 	syncExpanded(view, state);
+}
+
+/** すぐ前が印の付いたコマンドのボタンでない兄弟の span（React がボタンを外したか、描き替えた後に残ったもの）を除く */
+export function removeStrays(view: BarView): void {
+	const bars = view.document.querySelectorAll(".pi-quota-bar[data-qb-beside]");
+	for (let index = 0; index < bars.length; index++) {
+		const previous = bars[index].previousElementSibling;
+		if (!previous || !isCommandItem(previous) || previous.getAttribute("data-pi-quota-bar") !== "1") bars[index].remove();
+	}
 }
 
 export function syncExpanded(view: BarView, state: BarState): void {
@@ -516,7 +541,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, sourceText, ownBar, restoreItem, renderItem, scan, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {

@@ -172,7 +172,7 @@ async function extensionChild() {
 	process.exit(0);
 }
 
-const lastStatus = (outcome) => outcome.statuses.filter(([key, text]) => key === "quota-bar" && text !== null).pop()?.[1];
+const lastStatus = (outcome) => outcome.statuses.filter(([key, text]) => key === "command:/quota" && text !== null).pop()?.[1];
 
 function checkExtension(context) {
 	const box = sandboxOf(context);
@@ -267,10 +267,11 @@ function wireString(context) {
 	return wire;
 }
 
-async function browserPage(script, wire) {
+/** kind: "text" はふつうのステータスの項目、"command" はキーが command:/… のボタン（カスタムフッターの下で残る形） */
+async function browserPage(script, wire, kind = "text") {
 	const { FakeDom } = await import(pathToFileURL(join(ROOT, "tests", "support", "fake-dom.ts")).href);
 	const dom = new FakeDom(Date.now());
-	const item = dom.addStatusItem(wire);
+	const item = kind === "command" ? dom.addCommandItem(wire) : dom.addStatusItem(wire);
 	vm.runInNewContext(script, { window: dom.window, document: dom.document });
 	const ring = (id) => dom.document.body.querySelector(`.pi-quota-bar [data-qb-provider="${id}"]`);
 	return { dom, item, ring, popover: () => dom.document.querySelector("#pi-quota-bar-popover") };
@@ -295,7 +296,22 @@ async function checkBrowser(context) {
 	page.dom.mutate();
 	page.dom.advance(100);
 	expect(context, !page.item.hasAttribute("data-pi-quota-bar") && page.item.querySelector(".pi-quota-bar") === null, "switching to the summary must restore the item");
+	await checkCommandButton(context, script);
 	await checkHostileTexts(context, script);
+}
+
+/** Pi Web 0.22 以降、拡張がカスタムフッターを持つと、ステータスはコマンドのボタンとしてだけ残る */
+async function checkCommandButton(context, script) {
+	const page = await browserPage(script, wireString(context), "command");
+	const bar = page.item.nextElementSibling;
+	expect(context, page.item.getAttribute("data-pi-quota-bar") === "1" && bar?.getAttribute("data-qb-beside") === "1", "a wire command button must get its rings right after it");
+	expect(context, bar.querySelectorAll("[data-qb-provider]").length === 3 && page.item.children.length === 0, "the rings must sit beside the button, not inside it");
+	page.dom.dispatch("mouseover", page.ring("antigravity"));
+	expect(context, page.popover()?.getAttribute("aria-label") === "Antigravity", "hovering a ring beside the button must show its windows");
+	page.item.remove();
+	page.dom.mutate();
+	page.dom.advance(100);
+	expect(context, page.dom.document.body.querySelector(".pi-quota-bar") === null, "the rings must go when the button goes");
 }
 
 async function checkHostileTexts(context, script) {
