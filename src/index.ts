@@ -1,4 +1,4 @@
-// pi-quota-bar: Claude Code・Gemini App・Antigravity の残量を、Pi Web の下端のリングとターミナルの 1 行で見せる Pi の拡張。使い方は README.md
+// pi-quota-bar: Claude Code・Gemini App・Antigravity・OpenAI の残量を、Pi Web の下端のリングとターミナルの 1 行で見せる Pi の拡張。使い方は README.md
 import { homedir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createCollector, sharedCollector } from "./core/collector.ts";

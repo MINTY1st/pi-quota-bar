@@ -21,7 +21,7 @@ export interface QuotaConfig {
 export const DEFAULT_CONFIG: QuotaConfig = {
 	enabled: true,
 	locale: "en",
-	providers: ["claude-code", "gemini-app", "antigravity"],
+	providers: ["claude-code", "gemini-app", "antigravity", "openai-codex"],
 	refreshIntervalSec: 300,
 	staleAfterSec: 1800,
 	ring: "lowest",
@@ -33,7 +33,7 @@ export const DEFAULT_CONFIG: QuotaConfig = {
 };
 
 /** 表示できるプロバイダの id。アダプタの表（providers/registry.ts）と同じ並び */
-export const KNOWN_PROVIDERS: readonly string[] = ["claude-code", "gemini-app", "antigravity"];
+export const KNOWN_PROVIDERS: readonly string[] = ["claude-code", "gemini-app", "antigravity", "openai-codex"];
 
 const COMMAND_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 const MAX_PATH_LENGTH = 260;

@@ -16,7 +16,20 @@ const CLI = join(ROOT, "src", "cli.ts");
 const CHUNK = "(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[7177],{}]);";
 const MARKER_START = "/* pi-quota-bar:start */";
 const MARKER_END = "/* pi-quota-bar:end */";
-const EXPECTED_SUMMARY = "Quota: Claude 46% · Gemini 60% · Antigravity 23%";
+const EXPECTED_SUMMARY = "Quota: Claude 46% · Gemini 60% · Antigravity 23% · OpenAI 66%";
+const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
+/** ChatGPT の wham/usage の応答の形（手元で実際に返った形から、アカウントの欄を除いたもの） */
+const CODEX_USAGE = {
+	plan_type: "plus",
+	rate_limit: {
+		allowed: true,
+		limit_reached: false,
+		primary_window: { used_percent: 34, limit_window_seconds: 18_000, reset_after_seconds: 16_622, reset_at: 4_070_908_800 },
+		secondary_window: { used_percent: 5, limit_window_seconds: 604_800, reset_after_seconds: 603_422, reset_at: 4_071_513_600 },
+	},
+	code_review_rate_limit: null,
+	additional_rate_limits: null,
+};
 
 // 秘密の値の形をソースに書かないよう、実行時に組み立てる
 const DECOYS = {
@@ -155,6 +168,13 @@ async function extensionChild() {
 	const commands = {};
 	const statuses = [];
 	const notices = [];
+	// ネットワークを使わないよう、拡張が読み込まれる前に fetch を偽物にする。使用量の URL にだけ答え、ほかは通信の失敗にする
+	const requests = [];
+	globalThis.fetch = async (url, init) => {
+		requests.push({ url: String(url), bearer: new Headers(init?.headers).get("authorization") === `Bearer ${DECOYS.token}`, redirect: init?.redirect ?? null });
+		if (String(url) !== CODEX_USAGE_URL) throw new TypeError("offline");
+		return new Response(JSON.stringify(CODEX_USAGE), { status: 200, headers: { "content-type": "application/json" } });
+	};
 	const module = await import(pathToFileURL(join(ROOT, "src", "index.ts")).href);
 	module.default({ on: (event, handler) => (handlers[event] = handler), registerCommand: (name, options) => (commands[name] = options) });
 	const context = {
@@ -168,7 +188,7 @@ async function extensionChild() {
 	await commands.quota.handler("", context);
 	const statusLine = process.env.PI_CLAUDE_CODE_STATUS_LINE_COMMAND ?? "";
 	await handlers.session_shutdown({}, context);
-	process.stdout.write(`${JSON.stringify({ commands: Object.keys(commands), statusLine, statuses, notices })}\n`);
+	process.stdout.write(`${JSON.stringify({ commands: Object.keys(commands), statusLine, statuses, notices, requests })}\n`);
 	process.exit(0);
 }
 
@@ -182,12 +202,14 @@ function checkExtension(context) {
 	expect(context, outcome.statusLine.includes("statusline-sink.mjs"), "PI_CLAUDE_CODE_STATUS_LINE_COMMAND must point to the sink");
 	expect(context, lastStatus(outcome) === EXPECTED_SUMMARY, `the status line must read "${EXPECTED_SUMMARY}"`);
 	const report = outcome.notices.map(([message]) => message).pop() ?? "";
-	expect(context, /Claude ·[\s\S]*Fable Week +72%[\s\S]*Gemini ·[\s\S]*Week +60%[\s\S]*Antigravity ·[\s\S]*Claude\/GPT Week +23%/.test(report), "/quota must list the windows of the three providers");
+	expect(context, /Claude ·[\s\S]*Fable Week +72%[\s\S]*Gemini ·[\s\S]*Week +60%[\s\S]*Antigravity ·[\s\S]*Claude\/GPT Week +23%[\s\S]*OpenAI ·[\s\S]*5h +66%[\s\S]*Week +95%/.test(report), "/quota must list the windows of the four providers");
+	const sent = outcome.requests ?? [];
+	expect(context, sent.length >= 1 && sent.every((request) => request.url === CODEX_USAGE_URL && request.bearer && request.redirect === "error"), "the only request must be the OpenAI usage URL, with the token and without following redirects");
 	writeConfig(box.root, join(box.root, "bin", "missing-agy"));
 	const withoutAgy = extensionRun(context, box.root);
 	writeConfig(box.root, join(box.root, "bin", "agy"));
 	context.notices.push(...withoutAgy.notices.map(([message]) => message), ...withoutAgy.statuses.map(([, text]) => text ?? ""));
-	expect(context, lastStatus(withoutAgy) === "Quota: Claude 46% · Gemini 60%", "without agy, Antigravity must be left out and the others shown");
+	expect(context, lastStatus(withoutAgy) === "Quota: Claude 46% · Gemini 60% · OpenAI 66%", "without agy, Antigravity must be left out and the others shown");
 }
 
 const cli = (box, cliArguments, cwd) => run(process.execPath, [CLI, ...cliArguments], { cwd: cwd ?? box.root, env: box.environment });
@@ -282,10 +304,14 @@ async function checkBrowser(context) {
 	const page = await browserPage(script, wireString(context));
 	const rings = page.item.querySelectorAll("[data-qb-provider]").map((ring) => `${ring.getAttribute("data-qb-provider")}:${/stroke-dasharray="([^"]+)"/.exec(ring.innerHTML)?.[1]}`);
 	expect(context, page.item.getAttribute("data-pi-quota-bar") === "1", "the status item must be marked");
-	expect(context, rings.join(",") === "claude-code:34.68 75.40,gemini-app:45.24 75.40,antigravity:17.34 75.40", `three rings in the configured order with the expected arcs (got ${rings.join(",")})`);
+	expect(context, rings.join(",") === "claude-code:34.68 75.40,gemini-app:45.24 75.40,antigravity:17.34 75.40,openai-codex:49.76 75.40", `four rings in the configured order with the expected arcs (got ${rings.join(",")})`);
 	page.dom.dispatch("mouseover", page.ring("claude-code"));
 	const text = page.popover()?.textContent ?? "";
 	expect(context, /Claude.*5h95%.*Week46%.*Fable Week72%/.test(text), "hovering a ring must show its windows");
+	page.dom.dispatch("mouseout", page.ring("claude-code"), page.dom.document.body);
+	page.dom.advance(500);
+	page.dom.dispatch("mouseover", page.ring("openai-codex"));
+	expect(context, /OpenAI.*5h66%.*Week95%/.test(page.popover()?.textContent ?? ""), "hovering the OpenAI ring must show its 5-hour and weekly windows");
 	page.dom.dispatch("click", page.ring("gemini-app"));
 	page.dom.dispatch("mouseout", page.ring("gemini-app"), page.dom.document.body);
 	page.dom.advance(500);
@@ -305,7 +331,7 @@ async function checkCommandButton(context, script) {
 	const page = await browserPage(script, wireString(context), "command");
 	const bar = page.item.nextElementSibling;
 	expect(context, page.item.getAttribute("data-pi-quota-bar") === "1" && bar?.getAttribute("data-qb-beside") === "1", "a wire command button must get its rings right after it");
-	expect(context, bar.querySelectorAll("[data-qb-provider]").length === 3 && page.item.children.length === 0, "the rings must sit beside the button, not inside it");
+	expect(context, bar.querySelectorAll("[data-qb-provider]").length === 4 && page.item.children.length === 0, "the rings must sit beside the button, not inside it");
 	page.dom.dispatch("mouseover", page.ring("antigravity"));
 	expect(context, page.popover()?.getAttribute("aria-label") === "Antigravity", "hovering a ring beside the button must show its windows");
 	page.item.remove();
@@ -397,7 +423,14 @@ async function doctor() {
 		["the status line sink exists", existsSync(SINK)],
 	];
 	try {
-		const module = await import(pathToFileURL(join(ROOT, "src", "index.ts")).href);
+		// ネットワークを使わないよう、拡張が読み込まれる前に fetch を偽物にする。使用量の URL にだけ答え、ほかは通信の失敗にする
+	const requests = [];
+	globalThis.fetch = async (url, init) => {
+		requests.push({ url: String(url), bearer: new Headers(init?.headers).get("authorization") === `Bearer ${DECOYS.token}`, redirect: init?.redirect ?? null });
+		if (String(url) !== CODEX_USAGE_URL) throw new TypeError("offline");
+		return new Response(JSON.stringify(CODEX_USAGE), { status: 200, headers: { "content-type": "application/json" } });
+	};
+	const module = await import(pathToFileURL(join(ROOT, "src", "index.ts")).href);
 		results.push(["src/index.ts can be imported", typeof module.default === "function"]);
 	} catch {
 		results.push(["src/index.ts can be imported", false]);

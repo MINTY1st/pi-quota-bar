@@ -1,6 +1,6 @@
 # pi-quota-bar
 
-A [Pi](https://github.com/earendil-works/pi) extension that shows how much usage quota is left for Claude Code, Gemini App and Antigravity. In Pi Web it draws one ring per provider at the right of the `timeline` / `reports` buttons at the bottom of the page. A ring shows the remaining share of the tightest limit; hovering or clicking it opens a panel with every limit (5-hour, weekly and per-model windows), a bar for each, the time until it resets, and how long ago the data was fetched. In the terminal, and wherever the rings cannot be drawn, the status line shows one line such as `Quota: Claude 46% · Gemini 60% · Antigravity 23%`.
+A [Pi](https://github.com/earendil-works/pi) extension that shows how much usage quota is left for Claude Code, Gemini App, Antigravity and OpenAI (the Codex limits of a ChatGPT plan). In Pi Web it draws one ring per provider at the right of the `timeline` / `reports` buttons at the bottom of the page. A ring shows the remaining share of the tightest limit; hovering or clicking it opens a panel with every limit (5-hour, weekly and per-model windows), a bar for each, the time until it resets, and how long ago the data was fetched. In the terminal, and wherever the rings cannot be drawn, the status line shows one line such as `Quota: Claude 46% · Gemini 60% · Antigravity 23% · OpenAI 66%`.
 
 A ring turns yellow at 25% or less and red at 10% or less, and fades when its data is older than `staleAfterSec` or could not be refreshed.
 
@@ -29,6 +29,7 @@ Then run `/reload` in Pi (or start a new session). Providers that are not instal
 | Claude Code | [`pi-claude-code-tui`](https://www.npmjs.com/package/@minty1st/pi-claude-code-tui) in TUI mode | Claude Code passes `rate_limits` to its status line command. This extension sets that command to its own sink (`src/providers/statusline-sink.mjs`), which copies only the numbers to a state file. | After each response (the limits appear after the first response of a session) |
 | Gemini App | [`pi-gemini-app`](https://www.npmjs.com/package/pi-gemini-app), signed in with `/login gemini-app` | Calls the same quota function as `/gemini-quota`, with the token that Pi already holds | Every `refreshIntervalSec` (default 5 minutes) |
 | Antigravity | The `agy` command, signed in | Runs `agy usage --json` (no shell) | Every `refreshIntervalSec` |
+| OpenAI | Pi signed in to ChatGPT with `/login openai-codex` (Plus, Pro, Business and so on) | Sends one `GET https://chatgpt.com/backend-api/wham/usage` with the token that Pi already holds, the request that Codex CLI makes for `/status`. Shows the 5-hour and weekly Codex limits, and per-model limits when ChatGPT reports them | Every `refreshIntervalSec` |
 
 ### Claude Code status line
 
@@ -72,7 +73,7 @@ node src/cli.ts web status [--dir <Pi Web directory>]
 node src/cli.ts show [--json] [--refresh]
 ```
 
-Node does not run `.ts` files under `node_modules`, so with an npm install use `/quota web …` instead. `show --refresh` runs without Pi, so Gemini App keeps the last value fetched inside Pi.
+Node does not run `.ts` files under `node_modules`, so with an npm install use `/quota web …` instead. `show --refresh` runs without Pi, so Gemini App and OpenAI keep the last value fetched inside Pi.
 
 ## Configuration
 
@@ -82,8 +83,8 @@ The settings file is `$PI_QUOTA_BAR_CONFIG`, else `$XDG_CONFIG_HOME/pi-quota-bar
 |---|---|---|---|
 | `enabled` | boolean | `true` | `false` turns the extension off (only `/quota` remains, and says so) |
 | `locale` | `"en"` \| `"ja"` | `"en"` | Language of the rings, the panel and `/quota` |
-| `providers` | string[] | `["claude-code", "gemini-app", "antigravity"]` | Providers to show, in this order |
-| `refreshIntervalSec` | 60–3600 | `300` | How often Gemini App and Antigravity are queried |
+| `providers` | string[] | `["claude-code", "gemini-app", "antigravity", "openai-codex"]` | Providers to show, in this order |
+| `refreshIntervalSec` | 60–3600 | `300` | How often Gemini App, Antigravity and OpenAI are queried |
 | `staleAfterSec` | 60–86400 | `1800` | Data older than this fades the ring |
 | `ring` | `"lowest"` \| `"first"` | `"lowest"` | The ring shows the lowest window, or the first one |
 | `webPatch` | boolean | `true` | Add the script to Pi Web at session start |
@@ -102,9 +103,9 @@ State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`,
 ## Privacy and security
 
 - **Never read:** `auth.json`, Claude Code credentials, cookies, browser storage.
-- **Received:** the Gemini App token from Pi (kept in a local variable and passed only to `pi-gemini-app`'s quota function), and Claude Code's status line input (the sink keeps only `rate_limits` numbers; session ID, paths, model and cost are dropped).
+- **Received:** the Gemini App token from Pi (kept in a local variable and passed only to `pi-gemini-app`'s quota function), the OpenAI (`openai-codex`) token from Pi (kept in a local variable and sent only in the `Authorization` header of the usage request; the ChatGPT account ID is read from the token and sent as `chatgpt-account-id`, as Codex CLI does), and Claude Code's status line input (the sink keeps only `rate_limits` numbers; session ID, paths, model and cost are dropped).
 - **Written:** the two state files (percentages, times, window kinds, error codes) and the fixed Pi Web script. Neither contains paths, accounts, tokens or session IDs.
-- **Network:** the extension makes no requests itself. Gemini App is queried by `pi-gemini-app`; Antigravity by `agy`.
+- **Network:** the only request the extension makes itself is the OpenAI usage request above, to one fixed URL, without following redirects, with a 12-second limit and a 256 KB limit on the answer. Only the limit numbers are kept; the plan, account and e-mail fields of the answer are dropped. Gemini App is queried by `pi-gemini-app`; Antigravity by `agy`. Set `providers` without `openai-codex` to turn the request off.
 - **Errors** are carried as short codes such as `AGY_TIMEOUT`; messages and stderr of the sources are discarded. Output of `/quota` and the CLI is also passed through a filter that masks token-shaped strings.
 - **Commands** run without a shell, with fixed arguments.
 - **The Pi Web script** reads only the status text, accepts a strict character set and escapes every value before it reaches the page.
@@ -118,6 +119,7 @@ State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`,
 ## Limitations
 
 - The rings depend on Pi Web's class names (`.extension-status-item`, `.extension-status-command`) and its `command:` status keys (verified with Pi Web 0.20.0, 0.22.0 and 0.22.1, with and without a custom footer). If they change, the raw status text (`qb1 …`) shows instead; `/quota` keeps working.
+- OpenAI relies on ChatGPT's usage endpoint, which is not a documented public API (verified with a ChatGPT Plus account in December 2026). If it changes, OpenAI shows an error code such as `CODEX_HTTP_404` or `CODEX_UNPARSEABLE` and the other providers continue. `show --refresh` in the CLI runs without Pi, so it keeps the last OpenAI value fetched inside Pi.
 - Gemini App relies on internal functions of `pi-gemini-app` (verified with 0.1.17). If they change, Gemini App shows `GEMINI_INCOMPATIBLE` and the other providers continue.
 - Per-model windows (for example a separate weekly limit for one model) appear only when the source reports them.
 - Claude Code reports limits only in TUI mode and only after the first response.
@@ -125,7 +127,7 @@ State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`,
 
 ## Trademarks
 
-Claude and Claude Code are trademarks of Anthropic. Gemini and Antigravity are trademarks of Google. The names are used only to identify the services whose quota is shown. This project is not affiliated with, sponsored by or endorsed by Anthropic or Google. The icons are original geometric shapes made for this project and are not the logos of these services.
+Claude and Claude Code are trademarks of Anthropic. Gemini and Antigravity are trademarks of Google. OpenAI, ChatGPT and Codex are trademarks of OpenAI. The names are used only to identify the services whose quota is shown. This project is not affiliated with, sponsored by or endorsed by Anthropic, Google or OpenAI. The icons are original geometric shapes made for this project and are not the logos of these services.
 
 ## Development
 
@@ -138,7 +140,7 @@ node scripts/verify.mjs run    # end-to-end checks: sink, extension, cli, patch,
 node scripts/verify.mjs run patch
 ```
 
-`verify.mjs run` uses a temporary home, config and state directory, a fake `agy`, a fake `pi-gemini-app`, a fake Pi Web and a fake DOM, and makes no network requests. Setting `PI_QUOTA_BAR_VERIFY_BREAK=<check>` makes one expectation of that check fail on purpose, to confirm that failures are reported.
+`verify.mjs run` uses a temporary home, config and state directory, a fake `agy`, a fake `pi-gemini-app`, a fake OpenAI usage answer (in place of `fetch`), a fake Pi Web and a fake DOM, and makes no network requests. Setting `PI_QUOTA_BAR_VERIFY_BREAK=<check>` makes one expectation of that check fail on purpose, to confirm that failures are reported.
 
 ## Publishing
 

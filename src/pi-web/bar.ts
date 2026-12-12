@@ -65,7 +65,7 @@ export const SETTINGS = {
 	maxLength: 2000,
 	maxItems: 8,
 	/**
-	 * 自作の汎用図形（14×14、線だけ）: ✳・✦・A の字形。各社のロゴの複製やパスのトレースはしない。
+	 * 自作の汎用図形（14×14、線だけ）: ✳・✦・A・六角形の字形。各社のロゴの複製やパスのトレースはしない。
 	 * 色は状態の色（ok・warn・crit）と重ねない。リングの弧の色とアイコンの色が同じだと、残量の警告と見分けられないため。
 	 * 差し替えるときはこの表だけを変える
 	 */
@@ -73,6 +73,7 @@ export const SETTINGS = {
 		"claude-code": { color: "var(--qb-icon-claude, #f2a36b)", paths: ["M7 1.5L7 12.5", "M1.5 7L12.5 7", "M3.1 3.1L10.9 10.9", "M10.9 3.1L3.1 10.9"] },
 		"gemini-app": { color: "var(--ansi-blue, #6ea8fe)", paths: ["M7 1.2C7.5 4.9 9.1 6.5 12.8 7C9.1 7.5 7.5 9.1 7 12.8C6.5 9.1 4.9 7.5 1.2 7C4.9 6.5 6.5 4.9 7 1.2Z"] },
 		antigravity: { color: "var(--ansi-magenta, #c586c0)", paths: ["M2.6 12.3L7 1.7L11.4 12.3", "M4.5 8.6H9.5"] },
+		"openai-codex": { color: "var(--ansi-green, #7fc8a0)", paths: ["M7 1.6L11.7 4.3V9.7L7 12.4L2.3 9.7V4.3Z"] },
 		generic: { color: "var(--text-muted, #a9a9b2)", paths: ["M2.5 9.5A4.5 4.5 0 0 1 11.5 9.5", "M7 9.5L9.2 6"] },
 	} as Record<string, { color: string; paths: string[] }>,
 	radius: 12,
