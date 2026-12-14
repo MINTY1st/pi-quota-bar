@@ -335,3 +335,77 @@ test("T318 棚の props が欠落・複数・未知形・アクセサー・件�
 		assert.ok(!JSON.stringify(dom.warnings).includes(decoy));
 	}
 });
+
+function invalidTableCases(): Array<{ summary: string; key: string; lines: string[]; command?: string }> {
+	const base = [
+		"Quota: Claude 46%",
+		"Ring: lowest remaining · Fade after 1800 seconds",
+		"Limit [group] | Left | Reset (UTC)",
+		"Claude · Checked 2026-12-14 09:00:00 UTC",
+		"  Week | 46% | 2026-12-18 00:00:00",
+	];
+	const replaceLine = (index: number, line: string) => base.map((entry, position) => (position === index ? line : entry));
+	return [
+		{ summary: "Quota: Claude 99%", key: "Quota details", lines: base },
+		{ summary: "Quota: Claude !", key: "Quota details", lines: ["Quota: Claude !", base[1]!, base[2]!, "Claude · Not checked · Pending"] },
+		{ summary: "Quota: Claude 46%", key: "Quota details", lines: ["Quota: Claude 46%", base[1]!, base[2]!, "Claude · Not checked · Pending"] },
+		{ summary: "残量: Claude 46%", key: "Quota details", lines: replaceLine(0, "残量: Claude 46%") },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(3, "Claude · Checked 2026-02-29 09:00:00 UTC") },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(4, "  Week | 46% | 2026-04-31 00:00:00") },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(4, "  Week | 46% | 2026-12-18 24:00:00") },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(1, "Ring: lowest remaining · Fade after 59 seconds") },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(1, "Ring: lowest remaining · Fade after 86401 seconds") },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(2, "Limit | Left") },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(4, "  Week | 101% | 2026-12-18 00:00:00") },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(4, "  Year | 46% | 2026-12-18 00:00:00") },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(4, "  Week | 46%") },
+		{ summary: base[0]!, key: "Quota details", lines: [base[0]!, base[1]!, base[2]!, "  Week | 46% | 2026-12-18 00:00:00"] },
+		{ summary: "Quota: Unknown 46%", key: "Quota details", lines: ["Quota: Unknown 46%", base[1]!, base[2]!, "Unknown · Checked 2026-12-14 09:00:00 UTC", base[4]!] },
+		{ summary: "Quota: Claude 46% · Claude 46%", key: "Quota details", lines: ["Quota: Claude 46% · Claude 46%", base[1]!, base[2]!, base[3]!, base[4]!, base[3]!, base[4]!] },
+		{ summary: base[0]!, key: "Quota details", lines: [...base, ...Array.from({ length: 8 }, () => base[4]!)] },
+		{ summary: base[0]!, key: "Quota details", lines: base.slice(0, 3) },
+		{ summary: base[0]!, key: "Quota details", lines: [...base, ...Array.from({ length: 35 }, () => base[4]!)] },
+		{ summary: base[0]!, key: "Quota details", lines: [...base, "  " + "x".repeat(255)] },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(4, "  Week\t| 46% | 2026-12-18 00:00:00") },
+		{ summary: base[0]!, key: "Quota details", lines: replaceLine(4, "  Week [<img src=x onerror=1>] | 46% | 2026-12-18 00:00:00") },
+		{ summary: base[0]!, key: "Quota details", lines: base, command: "command:/other" },
+	];
+}
+
+test("T313 要約と表の不一致、不正な日時・列・会社・文字、過長・欠損・HTML混入、別コマンドでは以前のリングとポップオーバーを除き、元の表示を保つ", () => {
+	const valid = buildDetailsTable(
+		{ v: 1, providers: { "claude-code": makeState({ windows: [makeWindow("wk", undefined, 46, WEEK_RESET)] }) } },
+		configWith({ providers: ["claude-code"] }),
+		NAMES,
+		NOW_AT,
+	)!;
+
+	for (const testCase of invalidTableCases()) {
+		const dom = new FakeDom(NOW_AT);
+		const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+		vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+		controller.setStatus("command:/quota", valid.summary);
+		controller.setWidget(valid.key, valid.lines);
+		dom.advance(60);
+
+		const ring = controller.shelf.querySelector('.pi-quota-bar [data-qb-provider="claude-code"]')!;
+		dom.dispatch("click", ring);
+		assert.ok(dom.document.querySelector("#pi-quota-bar-popover"));
+
+		if (testCase.command !== undefined) {
+			controller.setStatus("command:/quota", undefined);
+			controller.setStatus(testCase.command, testCase.summary);
+		} else {
+			controller.setStatus("command:/quota", testCase.summary);
+		}
+		controller.setWidget(testCase.key, testCase.lines);
+		dom.advance(1200);
+
+		assert.equal(Boolean(controller.shelf.querySelector(".pi-quota-bar")), false, JSON.stringify(testCase));
+		assert.equal(Boolean(dom.document.querySelector("#pi-quota-bar-popover")), false, JSON.stringify(testCase));
+		const shownButton = controller.shelf.querySelector(".extension-status-command")!;
+		assert.equal(shownButton.hasAttribute("data-pi-quota-bar"), false);
+		assert.equal(shownButton.textContent, testCase.summary);
+		assert.ok(!dom.htmlLog.some((html) => /<img|<script|onerror/i.test(html)));
+	}
+});

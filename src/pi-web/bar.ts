@@ -366,6 +366,13 @@ export function parseTableWindowLine(line: string, words: typeof TABLE.en): BarW
 	return { kind, scope: limitMatch[2] || undefined, percent: percent.value, resetSec: reset.value };
 }
 
+export function summaryTokenConsistent(value: string, provider: BarProvider): boolean {
+	if (!/^(?:(?:0|[1-9][0-9]?|100)%|!|–)$/.test(value)) return false;
+	if (value === "!") return provider.status === "error";
+	if (value === "–") return provider.status !== "error" && !provider.windows.some((window) => window.percent !== null && window.resetSec === null);
+	return provider.windows.some((window) => window.percent !== null);
+}
+
 export function summaryMatchesProviders(summary: string, providers: readonly BarProvider[], words: typeof TABLE.en): boolean {
 	if (summary.indexOf(words.summaryPrefix) !== 0 || providers.length === 0) return false;
 	const tokens = summary.slice(words.summaryPrefix.length).split(" · ");
@@ -374,7 +381,7 @@ export function summaryMatchesProviders(summary: string, providers: readonly Bar
 		const prefix = `${providers[index].name} `;
 		if (tokens[index].indexOf(prefix) !== 0) return false;
 		const value = tokens[index].slice(prefix.length);
-		if (!/^(?:(?:0|[1-9][0-9]?|100)%|!|–)$/.test(value)) return false;
+		if (!summaryTokenConsistent(value, providers[index])) return false;
 	}
 	return true;
 }
@@ -919,7 +926,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {
