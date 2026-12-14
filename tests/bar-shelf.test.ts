@@ -157,3 +157,57 @@ test("T312 要約不変で週枠や時刻だけが連続して変わると、内
 	assert.equal(bar.innerHTMLWrites, barWritesBefore);
 	assert.equal(popover().innerHTMLWrites, popoverWritesBefore);
 });
+
+test("T319 同じ会社が異なる棚にあっても起点の枠だけを表示し、セッション切替や棚の削除で古い固定パネルを別の棚へ移さず閉じる", () => {
+	const dom = new FakeDom(NOW_AT);
+	const firstShelf = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	const secondShelf = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+
+	const firstDetails = buildDetailsTable(
+		{ v: 1, providers: { "claude-code": makeState({ windows: [makeWindow("5h", undefined, 80, FIVE_HOUR_RESET)] }) } },
+		configWith({ providers: ["claude-code"] }),
+		NAMES,
+		NOW_AT,
+	)!;
+	const secondDetails = buildDetailsTable(
+		{ v: 1, providers: { "claude-code": makeState({ windows: [makeWindow("5h", undefined, 20, FIVE_HOUR_RESET)] }) } },
+		configWith({ providers: ["claude-code"] }),
+		NAMES,
+		NOW_AT,
+	)!;
+
+	firstShelf.setStatus("command:/quota", firstDetails.summary);
+	firstShelf.setWidget(firstDetails.key, firstDetails.lines);
+	secondShelf.setStatus("command:/quota", secondDetails.summary);
+	secondShelf.setWidget(secondDetails.key, secondDetails.lines);
+	dom.advance(60);
+
+	const firstRing = firstShelf.shelf.querySelector('.pi-quota-bar [data-qb-provider="claude-code"]')!;
+	const secondRing = secondShelf.shelf.querySelector('.pi-quota-bar [data-qb-provider="claude-code"]')!;
+	firstRing.rect = { top: 700, bottom: 726, left: 900, right: 926, width: 26, height: 26 };
+	secondRing.rect = { top: 400, bottom: 426, left: 500, right: 526, width: 26, height: 26 };
+	assert.equal(firstRing.getAttribute("data-qb-level"), "ok");
+	assert.equal(secondRing.getAttribute("data-qb-level"), "warn");
+
+	const popover = () => dom.document.querySelector("#pi-quota-bar-popover");
+	dom.dispatch("mouseover", firstRing);
+	assert.match(popover()!.textContent, /5h80%/);
+	assert.doesNotMatch(popover()!.textContent, /5h20%/);
+
+	dom.dispatch("click", firstRing);
+	assert.equal(firstRing.getAttribute("aria-expanded"), "true");
+	assert.equal(secondRing.getAttribute("aria-expanded"), "false");
+	assert.equal(popover()!.style.bottom, "108px");
+
+	dom.dispatch("click", secondRing);
+	assert.match(popover()!.textContent, /5h20%/);
+	assert.equal(firstRing.getAttribute("aria-expanded"), "false");
+	assert.equal(secondRing.getAttribute("aria-expanded"), "true");
+	assert.equal(popover()!.style.bottom, "408px");
+
+	secondShelf.remove();
+	dom.advance(60);
+	assert.equal(popover(), null);
+	assert.equal(firstRing.getAttribute("aria-expanded"), "false");
+});

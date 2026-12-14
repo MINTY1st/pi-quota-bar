@@ -540,8 +540,14 @@ export type BarView = Window & {
 	MutationObserver: typeof MutationObserver;
 };
 
-export interface BarState {
+export interface BarGroupEntry {
+	bar: Element;
 	providers: Record<string, { provider: BarProvider; model: BarModel }>;
+}
+
+export interface BarState {
+	bars: BarGroupEntry[];
+	openBar: Element | null;
 	openId: string;
 	pinned: boolean;
 	closeTimer: unknown;
@@ -707,6 +713,14 @@ export function watchTriggers(state: BarState, triggers: readonly Element[]): vo
 	}
 }
 
+export function entryForBar(state: BarState, bar: Element | null, id: string): { provider: BarProvider; model: BarModel } | undefined {
+	if (!bar || id === "") return undefined;
+	for (let index = 0; index < state.bars.length; index++) {
+		if (state.bars[index].bar === bar) return state.bars[index].providers[id];
+	}
+	return undefined;
+}
+
 /** React が描いた要素に行うのは、属性 1 つの追加と、末尾への子 1 つ（コマンドのボタンならすぐ後ろへの兄弟 1 つ）の追加だけ */
 export function renderItem(view: BarView, state: BarState, item: Element, model: BarModel): void {
 	const now = view.Date.now();
@@ -725,15 +739,16 @@ export function renderItem(view: BarView, state: BarState, item: Element, model:
 		bar.innerHTML = html;
 		bar.qbHtml = html;
 	}
-	for (const provider of model.providers) state.providers[provider.id] = { provider, model };
+	const providers: Record<string, { provider: BarProvider; model: BarModel }> = {};
+	for (const provider of model.providers) providers[provider.id] = { provider, model };
+	state.bars.push({ bar, providers });
 }
 
 export function scan(view: BarView, state: BarState): void {
 	const items = view.document.querySelectorAll(".extension-status-item");
-	const seen: Record<string, { provider: BarProvider; model: BarModel }> = {};
 	const triggers: Element[] = [];
 	let found = false;
-	state.providers = seen;
+	state.bars = [];
 	for (let index = 0; index < items.length; index++) {
 		const item = items[index];
 		const resolved = resolveItemModel(item);
@@ -746,7 +761,8 @@ export function scan(view: BarView, state: BarState): void {
 	}
 	watchTriggers(state, triggers);
 	removeStrays(view);
-	if (state.openId !== "" && !state.providers[state.openId]) closePopover(view, state);
+	state.bars = state.bars.filter((group) => view.document.body.contains(group.bar));
+	if (state.openId !== "" && !entryForBar(state, state.openBar, state.openId)) closePopover(view, state);
 	else if (state.openId !== "") renderPopover(view, state);
 	syncExpanded(view, state);
 }
@@ -763,14 +779,17 @@ export function removeStrays(view: BarView): void {
 export function syncExpanded(view: BarView, state: BarState): void {
 	const rings = view.document.querySelectorAll(SETTINGS.ringSelector);
 	for (let index = 0; index < rings.length; index++) {
-		const open = state.pinned && rings[index].getAttribute("data-qb-provider") === state.openId;
+		const ring = rings[index];
+		const sameBar = Boolean(ring.closest && ring.closest(".pi-quota-bar") === state.openBar);
+		const open = state.pinned && sameBar && ring.getAttribute("data-qb-provider") === state.openId;
 		const value = open ? "true" : "false";
-		if (rings[index].getAttribute("aria-expanded") !== value) rings[index].setAttribute("aria-expanded", value);
+		if (ring.getAttribute("aria-expanded") !== value) ring.setAttribute("aria-expanded", value);
 	}
 }
 
-export function ringFor(view: BarView, id: string): Element | null {
-	const rings = view.document.querySelectorAll(SETTINGS.ringSelector);
+export function ringFor(bar: Element | null, id: string): Element | null {
+	if (!bar) return null;
+	const rings = bar.querySelectorAll("[data-qb-provider]");
 	for (let index = 0; index < rings.length; index++) if (rings[index].getAttribute("data-qb-provider") === id) return rings[index];
 	return null;
 }
@@ -785,18 +804,18 @@ export function placePopover(view: BarView, popover: HTMLElement, anchor: Elemen
 }
 
 export function renderPopover(view: BarView, state: BarState): void {
-	const entry = state.providers[state.openId];
+	const entry = entryForBar(state, state.openBar, state.openId);
 	const popover = view.document.getElementById(SETTINGS.popoverId);
 	if (!entry || !popover) return;
 	const html = popoverHtml(entry.provider, entry.model, view.Date.now());
 	popover.setAttribute("aria-label", entry.provider.name);
 	if (html !== state.popoverHtml) popover.innerHTML = html;
 	state.popoverHtml = html;
-	placePopover(view, popover, ringFor(view, state.openId));
+	placePopover(view, popover, ringFor(state.openBar, state.openId));
 }
 
-export function openPopover(view: BarView, state: BarState, id: string, pinned: boolean): void {
-	if (!state.providers[id]) return;
+export function openPopover(view: BarView, state: BarState, bar: Element | null, id: string, pinned: boolean): void {
+	if (!entryForBar(state, bar, id)) return;
 	view.clearTimeout(state.closeTimer as number);
 	let popover = view.document.getElementById(SETTINGS.popoverId);
 	if (!popover) {
@@ -805,7 +824,8 @@ export function openPopover(view: BarView, state: BarState, id: string, pinned: 
 		popover.setAttribute("role", "dialog");
 		view.document.body.appendChild(popover);
 	}
-	if (state.openId !== id) state.popoverHtml = "";
+	if (state.openBar !== bar || state.openId !== id) state.popoverHtml = "";
+	state.openBar = bar;
 	state.openId = id;
 	state.pinned = pinned;
 	renderPopover(view, state);
@@ -816,6 +836,7 @@ export function closePopover(view: BarView, state: BarState): void {
 	view.clearTimeout(state.closeTimer as number);
 	const popover = view.document.getElementById(SETTINGS.popoverId);
 	if (popover) popover.remove();
+	state.openBar = null;
 	state.openId = "";
 	state.pinned = false;
 	state.popoverHtml = "";
@@ -828,34 +849,35 @@ export function closeLater(view: BarView, state: BarState): void {
 	state.closeTimer = view.setTimeout(() => closePopover(view, state), SETTINGS.closeDelayMs);
 }
 
-/** イベントの対象を、リングの id、ポップオーバーの中、それ以外に分ける */
-export function targetOf(view: BarView, node: unknown): { ring: string; inPopover: boolean; trigger: boolean } {
+/** イベントの対象を、リングの属する bar と id、ポップオーバーの中、それ以外に分ける */
+export function targetOf(view: BarView, node: unknown): { bar: Element | null; ring: string; inPopover: boolean; trigger: boolean } {
 	const element = node as Element | null;
 	const closest = (selector: string): Element | null => (element && element.closest ? element.closest(selector) : null);
 	const ring = closest(SETTINGS.ringSelector);
+	const bar = ring && ring.closest ? ring.closest(".pi-quota-bar") : null;
 	const popover = view.document.getElementById(SETTINGS.popoverId);
-	return { ring: ring ? ring.getAttribute("data-qb-provider") || "" : "", inPopover: !!(popover && element && popover.contains(element)), trigger: !!closest(".extension-widget-trigger") };
+	return { bar, ring: ring ? ring.getAttribute("data-qb-provider") || "" : "", inPopover: !!(popover && element && popover.contains(element)), trigger: !!closest(".extension-widget-trigger") };
 }
 
 export function onEnter(view: BarView, state: BarState, event: Event): void {
 	const target = targetOf(view, event.target);
 	if (target.inPopover) view.clearTimeout(state.closeTimer as number);
-	else if (target.ring !== "" && !state.pinned) openPopover(view, state, target.ring, false);
+	else if (target.ring !== "" && !state.pinned) openPopover(view, state, target.bar, target.ring, false);
 }
 
 export function onLeave(view: BarView, state: BarState, event: Event & { relatedTarget?: unknown }): void {
 	const from = targetOf(view, event.target);
 	if (from.ring === "" && !from.inPopover) return;
 	const to = targetOf(view, event.relatedTarget);
-	if (to.inPopover || (to.ring !== "" && to.ring === from.ring)) return;
+	if (to.inPopover || (to.ring !== "" && to.bar === from.bar && to.ring === from.ring)) return;
 	closeLater(view, state);
 }
 
 export function onClick(view: BarView, state: BarState, event: Event): void {
 	const target = targetOf(view, event.target);
 	if (target.ring !== "") {
-		if (state.pinned && state.openId === target.ring) closePopover(view, state);
-		else openPopover(view, state, target.ring, true);
+		if (state.pinned && state.openBar === target.bar && state.openId === target.ring) closePopover(view, state);
+		else openPopover(view, state, target.bar, target.ring, true);
 	} else if (!target.inPopover && !target.trigger && state.openId !== "") closePopover(view, state);
 }
 
@@ -864,7 +886,7 @@ export function onClick(view: BarView, state: BarState, event: Event): void {
  * キーは見張らない。Pi Web では Esc が実行の中断なので、ポップオーバーを閉じるつもりの Esc が作業を止めてしまう。
  */
 export function installBar(view: BarView): BarState {
-	const state: BarState = { providers: {}, openId: "", pinned: false, closeTimer: 0, scanTimer: 0, popoverHtml: "" };
+	const state: BarState = { bars: [], openBar: null, openId: "", pinned: false, closeTimer: 0, scanTimer: 0, popoverHtml: "" };
 	const tick = (): void => {
 		state.scanTimer = 0;
 		try {
@@ -889,7 +911,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {
