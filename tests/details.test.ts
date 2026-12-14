@@ -1,9 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
+import { KNOWN_PROVIDERS } from "../src/core/config.ts";
+import { buildBarScript, SETTINGS } from "../src/pi-web/bar.ts";
 import { buildDetailsTable, detailsWidgetKey } from "../src/view/details.ts";
 import { summaryLine } from "../src/view/summary.ts";
 import type { ProviderState, QuotaWindow, Snapshot } from "../src/core/model.ts";
-import { displayNames } from "../src/providers/registry.ts";
+import { ADAPTERS, displayNames } from "../src/providers/registry.ts";
+import { FakeDom } from "./support/fake-dom.ts";
 import { configWith } from "./support/fixtures.ts";
 
 const NAMES = displayNames();
@@ -118,4 +122,74 @@ test("T307 英語と日本語の内訳ボタンは1社で枠がなくても初�
 		"  日 [Gemini] | — | —",
 		"  月 [Claude/GPT] | 0% | 2026-12-18 00:00:00",
 	]);
+});
+
+test("T308 最小枠と先頭枠、独自の鮮度しきい値、リセット経過・無効・不明・0%の枠で、リングと開いたポップオーバーが時計の進みに追随する", () => {
+	const modeSnapshot: Snapshot = {
+		v: 1,
+		providers: {
+			"claude-code": makeState({
+				fetchedAt: NOW_AT - 90_000,
+				windows: [makeWindow("5h", undefined, 80, FIVE_HOUR_RESET), makeWindow("wk", undefined, 20, WEEK_RESET)],
+			}),
+		},
+	};
+	const firstDom = new FakeDom(NOW_AT);
+	const firstShelf = firstDom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	const firstModeDetails = buildDetailsTable(modeSnapshot, configWith({ ring: "first", staleAfterSec: 120, providers: ["claude-code"] }), NAMES, NOW_AT)!;
+	firstShelf.setStatus("command:/quota", firstModeDetails.summary);
+	firstShelf.setWidget(firstModeDetails.key, firstModeDetails.lines);
+	vm.runInNewContext(buildBarScript(), { window: firstDom.window, document: firstDom.document });
+	assert.equal(firstShelf.shelf.querySelector('[data-qb-provider="claude-code"]')?.getAttribute("aria-label"), "Claude: 80% left");
+
+	const clockSnapshot: Snapshot = {
+		v: 1,
+		providers: {
+			"claude-code": makeState({
+				fetchedAt: NOW_AT - 90_000,
+				windows: [
+					makeWindow("5h", undefined, 20, NOW_AT + 30_000),
+					makeWindow("wk", undefined, 75, NOW_AT + 300_000),
+					makeWindow("d", undefined, 10, FIVE_HOUR_RESET, false),
+					makeWindow("mo", undefined, null, null),
+				],
+			}),
+			"gemini-app": makeState({
+				fetchedAt: NOW_AT - 90_000,
+				windows: [makeWindow("5h", undefined, 0, NOW_AT + 300_000)],
+			}),
+		},
+	};
+	const dom = new FakeDom(NOW_AT);
+	const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	const details = buildDetailsTable(clockSnapshot, configWith({ ring: "lowest", staleAfterSec: 120, providers: ["claude-code", "gemini-app"] }), NAMES, NOW_AT)!;
+	assert.equal(details.summary, "Quota: Claude 20% · Gemini 0%");
+	controller.setStatus("command:/quota", details.summary);
+	controller.setWidget(details.key, details.lines);
+	vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+
+	const claudeRing = () => controller.shelf.querySelector('[data-qb-provider="claude-code"]')!;
+	const geminiRing = () => controller.shelf.querySelector('[data-qb-provider="gemini-app"]')!;
+	assert.equal(claudeRing().getAttribute("data-qb-level"), "warn");
+	assert.equal(claudeRing().getAttribute("data-qb-stale"), "0");
+	assert.equal(geminiRing().getAttribute("data-qb-level"), "crit");
+	assert.equal(geminiRing().getAttribute("aria-label"), "Gemini: 0% left");
+	assert.equal(Boolean(geminiRing().querySelector(".qb-arc")), false);
+
+	dom.dispatch("click", claudeRing());
+	const popover = () => dom.document.querySelector("#pi-quota-bar-popover")!;
+	assert.match(popover().innerHTML, /data-qb-state="ok"[^>]*><span class="qb-label">5h<\/span><span class="qb-pct">20%<\/span>/);
+	assert.match(popover().innerHTML, /data-qb-state="none"[^>]*><span class="qb-label">Day<\/span><span class="qb-pct">—<\/span>/);
+	assert.match(popover().innerHTML, /data-qb-state="none"[^>]*><span class="qb-label">Month<\/span><span class="qb-pct">—<\/span><span class="qb-meter"><\/span><span class="qb-reset">—<\/span>/);
+
+	dom.advance(30_000);
+	assert.equal(claudeRing().getAttribute("aria-label"), "Claude: 75% left");
+	assert.equal(claudeRing().getAttribute("data-qb-level"), "ok");
+	assert.equal(claudeRing().getAttribute("data-qb-stale"), "0");
+	assert.match(popover().innerHTML, /data-qb-state="reset"[^>]*><span class="qb-label">5h<\/span><span class="qb-pct">20%<\/span>[\s\S]*<span class="qb-reset">reset<\/span>/);
+	assert.match(popover().textContent, /2m ago[\s\S]*Week75%4m/);
+
+	dom.advance(60_000);
+	assert.equal(claudeRing().getAttribute("data-qb-stale"), "1");
+	assert.match(popover().textContent, /3m ago[\s\S]*Week75%3m/);
 });
