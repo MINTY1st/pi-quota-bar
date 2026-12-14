@@ -2,10 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import vm from "node:vm";
-import { MARKER_START } from "../src/pi-web/patch.ts";
-import { configWith } from "./support/fixtures.ts";
+import { run as runCli } from "../src/cli.ts";
+import { buildBarScript } from "../src/pi-web/bar.ts";
+import { MARKER_END, MARKER_START } from "../src/pi-web/patch.ts";
+import { configWith, HOME, STATE } from "./support/fixtures.ts";
 import { FakeDom } from "./support/fake-dom.ts";
-import { command, fakeSession, harness, LAYOUT, okResult, PI_WEB, settle, staticAdapter } from "./support/extension-harness.ts";
+import { CHUNK, command, fakeSession, harness, LAYOUT, okResult, PI_WEB, settle, staticAdapter } from "./support/extension-harness.ts";
+import { TIMELINE_END, TIMELINE_START, timelinePatchText } from "./support/timeline-patch.ts";
 
 // Pi Web はキーが command:/… のステータスを、その命令を送るボタンにする。拡張がカスタムフッターを持つ画面でも、残るのはこのボタンだけ
 const KEY = "command:/quota";
@@ -408,4 +411,53 @@ test("T314 端末・適用失敗・webPatch 無効・statusText 無効・表示�
 	await checkNonWebModes();
 	await checkWebEdgeModes();
 	await checkZeroAndShutdown();
+});
+
+test("T315 timeline 同居のチャンクで自分のブロックだけをその場で更新し、再適用で変わらず、/quota と web apply・status・remove の結果と他方のブロックを保つ", async () => {
+	const timelineBody = "\n;(function(){window.__piTodoTimeline=1;})();\n";
+	const timelineBlock = `\n${TIMELINE_START}${timelineBody}${TIMELINE_END}\n`;
+	const legacyQuotaBlock = `\n${MARKER_START}\n;(function(){/* legacy v0.2.0 */})();\n${MARKER_END}\n`;
+	const { host, files, clock } = harness({ piWeb: true });
+	files.stored.set(LAYOUT, `${CHUNK}${legacyQuotaBlock}${timelineBlock}`);
+
+	const session = fakeSession();
+	await host.emit("session_start", session.context);
+	await settle();
+
+	const expectedInPlace = `${CHUNK}\n${MARKER_START}${buildBarScript()}${MARKER_END}\n${timelineBlock}`;
+	assert.equal(files.read(LAYOUT), expectedInPlace);
+	assert.equal(timelinePatchText(expectedInPlace, timelineBody), null);
+	const writesAfterStart = files.writes.length;
+
+	await command(host, "web apply", session.context);
+	assert.equal(files.writes.length, writesAfterStart);
+	assert.equal(files.read(LAYOUT), expectedInPlace);
+	assert.equal(session.notices[session.notices.length - 1]?.[0], "The quota bar script is already in place: layout-abc.js");
+
+	await command(host, "", session.context);
+	const quotaReport = session.notices[session.notices.length - 1]![0];
+	assert.match(quotaReport, /^Quota \(remaining\)\nClaude · [\s\S]*Gemini · [\s\S]*Antigravity · /);
+	assert.doesNotMatch(quotaReport, /Limit \[group\] \| Left \| Reset \(UTC\)|Fade after/);
+
+	await command(host, "web status", session.context);
+	assert.equal(session.notices[session.notices.length - 1]?.[0], "The quota bar script is installed: layout-abc.js");
+
+	await command(host, "web remove", session.context);
+	assert.equal(session.notices[session.notices.length - 1]?.[0], "Removed the quota bar script: layout-abc.js");
+	assert.equal(files.read(LAYOUT), `${CHUNK}${timelineBlock}`);
+
+	const cliContext = {
+		files,
+		environment: { PI_QUOTA_BAR_STATE_DIR: STATE },
+		cwd: PI_WEB,
+		execPath: "/usr/bin/node",
+		homeDirectory: HOME,
+		now: () => clock.now,
+		run: async () => ({ stdout: "" }),
+		importModule: async () => ({}),
+	};
+	assert.deepEqual(await runCli(["web", "status", "--dir", PI_WEB], cliContext), { exitCode: 0, lines: ["The quota bar script is not installed."] });
+	const reapplied = await runCli(["web", "apply", "--dir", PI_WEB], cliContext);
+	assert.equal(reapplied.exitCode, 0);
+	assert.equal(files.read(LAYOUT), `${CHUNK}${timelineBlock}\n${MARKER_START}${buildBarScript()}${MARKER_END}\n`);
 });
