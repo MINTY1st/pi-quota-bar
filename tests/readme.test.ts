@@ -54,3 +54,49 @@ test("T272 README のスクリーンショットは docs/ にあり、npm でも
 	const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 	assert.ok(sources.includes(manifest.pi.image), "pi.image は README の 1 枚を指す");
 });
+
+function assertReadmePiWebAndPrivacy(): void {
+	const piWeb = section("Pi Web");
+	const configSection = section("Configuration");
+	const privacy = section("Privacy and security");
+	const limitations = section("Limitations");
+
+	assert.match(piWeb, /immutable/i);
+	assert.match(piWeb, /service worker|sw\.js/i);
+	assert.match(piWeb, /Quota details/);
+	assert.match(piWeb, /Ctrl\+Shift\+R/);
+	assert.match(piWeb, /on disk/i);
+	assert.match(piWeb, /getExtensionStatuses\(\)/);
+	assert.match(piWeb, /does not need to skip|no need to (?:skip|filter|exclude)|without (?:skipping|filtering|excluding)/i);
+	assert.doesNotMatch(README, /have it skip the `command:\/quota` key|prints the raw `qb1|raw status text \(`qb1/i);
+	assert.match(`${piWeb}\n${configSection}`, /statusText`? (?:is )?`?false`?/i);
+
+	assert.match(privacy, /Never read:.*cookies, browser storage/i);
+	assert.match(privacy, /__reactProps\$/);
+	assert.match(privacy, /Quota details/);
+	assert.match(privacy, /Fiber/);
+
+	assert.match(limitations, /__reactProps\$/);
+	assert.match(limitations, /0\.20\.0.*0\.22\.0.*0\.22\.1/s);
+	assert.match(limitations, /Quota details/);
+}
+
+test("T316 README が旧タブ・内訳ボタン・全件フッター・非公開仕様と読取範囲を説明してキー除外を求めず、変更履歴と manifest および lockfile の修正版が一致する", () => {
+	assertReadmePiWebAndPrivacy();
+
+	const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+	const lockfile = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+	assert.equal(manifest.version, "0.2.1");
+	assert.equal(lockfile.version, "0.2.1");
+	assert.equal(lockfile.packages[""].version, "0.2.1");
+
+	const changelogUrl = new URL("../CHANGELOG.md", import.meta.url);
+	assert.equal(existsSync(changelogUrl), true, "CHANGELOG.md が存在する");
+	const changelog = readFileSync(changelogUrl, "utf8");
+	assert.match(changelog, /^## \[?0\.2\.1\]?\b/m);
+	assert.match(changelog, /command:\/quota/);
+	assert.match(changelog, /Quota details/);
+	assert.match(changelog, /__reactProps\$/);
+	const japaneseInChangelog = changelog.match(/[\u3040-\u30ff\u4e00-\u9fff]/g) ?? [];
+	assert.ok(japaneseInChangelog.length < 20);
+});
