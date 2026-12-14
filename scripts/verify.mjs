@@ -168,6 +168,8 @@ async function extensionChild() {
 	const handlers = {};
 	const commands = {};
 	const statuses = [];
+	const widgets = [];
+	const events = [];
 	const notices = [];
 	// ネットワークを使わないよう、拡張が読み込まれる前に fetch を偽物にする。使用量の URL にだけ答え、ほかは通信の失敗にする
 	const requests = [];
@@ -180,7 +182,19 @@ async function extensionChild() {
 	module.default({ on: (event, handler) => (handlers[event] = handler), registerCommand: (name, options) => (commands[name] = options) });
 	const context = {
 		hasUI: true,
-		ui: { setStatus: (key, text) => statuses.push([key, text ?? null]), notify: (message, type) => notices.push([message, type ?? null]) },
+		ui: {
+			setStatus: (key, text) => {
+				const value = text ?? null;
+				statuses.push([key, value]);
+				events.push({ kind: "status", key, text: value });
+			},
+			setWidget: (key, lines) => {
+				const value = lines === undefined ? null : [...lines];
+				widgets.push([key, value]);
+				events.push({ kind: "widget", key, lines: value });
+			},
+			notify: (message, type) => notices.push([message, type ?? null]),
+		},
 		modelRegistry: { getProvider: (id) => (["claude-code", "gemini-app"].includes(id) ? { id } : undefined), getApiKeyForProvider: async (id) => (id === "openai-codex" ? DECOYS.codexToken : DECOYS.token) },
 	};
 	await handlers.session_start({}, context);
@@ -189,16 +203,21 @@ async function extensionChild() {
 	await commands.quota.handler("", context);
 	const statusLine = process.env.PI_CLAUDE_CODE_STATUS_LINE_COMMAND ?? "";
 	await handlers.session_shutdown({}, context);
-	process.stdout.write(`${JSON.stringify({ commands: Object.keys(commands), statusLine, statuses, notices, requests })}\n`);
+	process.stdout.write(`${JSON.stringify({ commands: Object.keys(commands), statusLine, statuses, widgets, events, notices, requests })}\n`);
 	process.exit(0);
 }
 
 const lastStatus = (outcome) => outcome.statuses.filter(([key, text]) => key === "command:/quota" && text !== null).pop()?.[1];
 
+function recordOutcome(context, outcome) {
+	const widgetTexts = (outcome.widgets ?? []).flatMap(([key, lines]) => [key, ...(lines ?? [])]);
+	context.notices.push(...outcome.notices.map(([message]) => message), ...outcome.statuses.map(([, text]) => text ?? ""), ...widgetTexts);
+}
+
 function checkExtension(context) {
 	const box = sandboxOf(context);
 	const outcome = extensionRun(context, box.root);
-	context.notices.push(...outcome.notices.map(([message]) => message), ...outcome.statuses.map(([, text]) => text ?? ""));
+	recordOutcome(context, outcome);
 	expect(context, outcome.commands.includes("quota"), "/quota must be registered");
 	expect(context, outcome.statusLine.includes("statusline-sink.mjs"), "PI_CLAUDE_CODE_STATUS_LINE_COMMAND must point to the sink");
 	expect(context, lastStatus(outcome) === EXPECTED_SUMMARY, `the status line must read "${EXPECTED_SUMMARY}"`);
@@ -209,7 +228,7 @@ function checkExtension(context) {
 	writeConfig(box.root, join(box.root, "bin", "missing-agy"));
 	const withoutAgy = extensionRun(context, box.root);
 	writeConfig(box.root, join(box.root, "bin", "agy"));
-	context.notices.push(...withoutAgy.notices.map(([message]) => message), ...withoutAgy.statuses.map(([, text]) => text ?? ""));
+	recordOutcome(context, withoutAgy);
 	expect(context, lastStatus(withoutAgy) === "Quota: Claude 46% · Gemini 60% · OpenAI 66%", "without agy, Antigravity must be left out and the others shown");
 }
 
@@ -278,25 +297,16 @@ async function patchedScript(context) {
 	return chunk.slice(start + MARKER_START.length, end);
 }
 
-/** Pi Web の中として拡張を動かし、ステータスに出たワイヤ文字列を得る */
-function wireString(context) {
-	const box = sandboxOf(context);
-	const directory = join(box.root, "pi-web-session");
-	fakePiWeb(directory);
-	const outcome = extensionRun(context, directory);
-	context.notices.push(...outcome.notices.map(([message]) => message));
-	const wire = lastStatus(outcome) ?? "";
-	if (!wire.startsWith("qb1 ")) throw new Failure("the extension inside Pi Web did not publish the wire text");
-	return wire;
-}
+const LEGACY_WIRE = "qb1 lang=en ring=lowest stale=1800 | claude-code n=Claude s=ok t=4070900000 5h=95@4070908800 wk=46@4071513600 wk:Fable=72@4071513600 | gemini-app n=Gemini s=ok t=4070900000 5h=80@4070908800 wk=60@4071513600 | antigravity n=Antigravity s=ok t=4070900000 wk:Claude/GPT=23@4071513600 | openai-codex n=OpenAI s=ok t=4070900000 5h=66@4070908800 wk=95@4071513600";
+const DETAIL_LEAK_PATTERN = /qb1|Checked|Fade after|Reset \(UTC\)|QUOTA_|AGY_|GEMINI_|CODEX_|\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
 
-/** kind: "text" はふつうのステータスの項目、"command" はキーが command:/… のボタン（カスタムフッターの下で残る形） */
+/** kind: "text" は旧ワイヤ文字列の通常項目、"command" は旧ワイヤ文字列のコマンドボタン（後方互換用） */
 async function browserPage(script, wire, kind = "text") {
 	const { FakeDom } = await import(pathToFileURL(join(ROOT, "tests", "support", "fake-dom.ts")).href);
 	const dom = new FakeDom(Date.now());
 	const item = kind === "command" ? dom.addCommandItem(wire) : dom.addStatusItem(wire);
 	vm.runInNewContext(script, { window: dom.window, document: dom.document });
-	const ring = (id) => dom.document.body.querySelector(`.pi-quota-bar [data-qb-provider="${id}"]`);
+	const ring = (id) => dom.document.querySelector(`.pi-quota-bar [data-qb-provider="${id}"]`);
 	return { dom, item, ring, popover: () => dom.document.querySelector("#pi-quota-bar-popover") };
 }
 
@@ -320,69 +330,156 @@ function matchesSummaryDom(shelf, text) {
 	return buttonMatches && lineMatches && footer.textContent === text;
 }
 
-async function checkCachedBrowser(context) {
-	const box = sandboxOf(context);
-	const directory = join(box.root, "pi-web-cached");
-	const layout = fakePiWeb(directory);
-	const cachedChunk = readText(layout) ?? "";
-	const outcome = extensionRun(context, directory);
-	context.notices.push(...outcome.notices.map(([message]) => message), ...outcome.statuses.map(([, text]) => text ?? ""));
-	const diskChunk = readText(layout) ?? "";
-	expect(context, !cachedChunk.includes(MARKER_START) && diskChunk.includes(MARKER_START), "cached layout must predate the session_start patch on disk");
-	const { FakeDom } = await import(pathToFileURL(join(ROOT, "tests", "support", "fake-dom.ts")).href);
-	const cachedDom = new FakeDom(Date.now());
-	vm.runInNewContext(cachedChunk, { self: cachedDom.window, window: cachedDom.window, document: cachedDom.document });
-	const allowed = validShortSummaries();
-	const activeStatuses = new Map();
-	let shownCount = 0;
-	let lastShown = null;
-	for (const [key, text] of outcome.statuses) {
-		expect(context, key === "command:/quota", `cached browser received unexpected status key ${key}`);
-		if (text === null) activeStatuses.delete(key);
-		else activeStatuses.set(key, text);
-		const shelf = cachedDom.renderStatusShelf(activeStatuses, { withFooter: true });
-		cachedDom.mutate();
-		cachedDom.advance(100);
-		expect(context, cachedDom.document.querySelector(".pi-quota-bar") === null, "cached layout tab must not render rings without the patched script");
-		if (activeStatuses.size === 0) continue;
-		shownCount += 1;
-		lastShown = text;
-		expect(context, allowed.has(text) && matchesSummaryDom(shelf, text), `cached chunk tab exposed non-summary text: ${String(text).slice(0, 80)}`);
-	}
-	expect(context, shownCount > 0 && lastShown === EXPECTED_SUMMARY && activeStatuses.size === 0, "cached chunk tab must show the four-provider summary before shutdown clears it");
+function hasNoExposedDetails(shelf) {
+	if (shelf.querySelector(".extension-widget-content") !== null) return false;
+	const trigger = shelf.querySelector(".extension-widget-trigger");
+	const triggerAttributes = `${trigger?.getAttribute("title") ?? ""} ${trigger?.getAttribute("aria-label") ?? ""}`;
+	const line = shelf.querySelector(".extension-status-line");
+	const lineAttributes = `${line?.getAttribute("title") ?? ""} ${line?.getAttribute("aria-label") ?? ""}`;
+	const combined = `${shelf.textContent} ${triggerAttributes} ${lineAttributes}`;
+	return !DETAIL_LEAK_PATTERN.test(combined);
 }
 
-async function checkBrowser(context) {
-	await checkCachedBrowser(context);
-	const script = await patchedScript(context);
-	const page = await browserPage(script, wireString(context));
-	const rings = page.item.querySelectorAll("[data-qb-provider]").map((ring) => `${ring.getAttribute("data-qb-provider")}:${/stroke-dasharray="([^"]+)"/.exec(ring.innerHTML)?.[1]}`);
-	expect(context, page.item.getAttribute("data-pi-quota-bar") === "1", "the status item must be marked");
+function createShelfTab(FakeDom, chunk) {
+	const dom = new FakeDom(Date.now());
+	const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	vm.runInNewContext(chunk, { self: dom.window, window: dom.window, document: dom.document });
+	return { dom, controller, shelf: controller.shelf };
+}
+
+function applyUiEvent(tab, event) {
+	if (event.kind === "status") tab.controller.setStatus(event.key, event.text ?? undefined);
+	else tab.controller.setWidget(event.key, event.lines ?? undefined);
+	tab.dom.advance(60);
+}
+
+function verifyCurrentTabRings(context, tab) {
+	tab.dom.advance(1200);
+	const ring = (id) => tab.dom.document.querySelector(`.pi-quota-bar [data-qb-provider="${id}"]`);
+	const popover = () => tab.dom.document.querySelector("#pi-quota-bar-popover");
+	const bars = tab.shelf.querySelectorAll(".pi-quota-bar");
+	expect(context, bars.length === 1 && bars[0].getAttribute("data-qb-beside") === "1", "current tab must render one ring bar beside command:/quota");
+	const rings = bars[0].querySelectorAll("[data-qb-provider]").map((node) => `${node.getAttribute("data-qb-provider")}:${/stroke-dasharray="([^"]+)"/.exec(node.innerHTML)?.[1]}`);
 	expect(context, rings.join(",") === "claude-code:34.68 75.40,gemini-app:45.24 75.40,antigravity:17.34 75.40,openai-codex:49.76 75.40", `four rings in the configured order with the expected arcs (got ${rings.join(",")})`);
-	page.dom.dispatch("mouseover", page.ring("claude-code"));
-	const text = page.popover()?.textContent ?? "";
-	expect(context, /Claude.*5h95%.*Week46%.*Fable Week72%/.test(text), "hovering a ring must show its windows");
-	page.dom.dispatch("mouseout", page.ring("claude-code"), page.dom.document.body);
-	page.dom.advance(500);
-	page.dom.dispatch("mouseover", page.ring("openai-codex"));
-	expect(context, /OpenAI.*5h66%.*Week95%/.test(page.popover()?.textContent ?? ""), "hovering the OpenAI ring must show its 5-hour and weekly windows");
-	page.dom.dispatch("click", page.ring("gemini-app"));
-	page.dom.dispatch("mouseout", page.ring("gemini-app"), page.dom.document.body);
-	page.dom.advance(500);
-	expect(context, page.popover()?.getAttribute("aria-label") === "Gemini", "a click must pin the panel");
-	page.dom.dispatch("click", page.dom.document.body);
-	expect(context, page.popover() === null, "a click outside must close the panel");
+	tab.dom.dispatch("mouseover", ring("claude-code"));
+	expect(context, /Claude.*5h95%.*Week46%.*Fable Week72%/.test(popover()?.textContent ?? ""), "hovering Claude ring must show all three windows");
+	tab.dom.dispatch("mouseout", ring("claude-code"), tab.dom.document.body);
+	tab.dom.advance(500);
+	tab.dom.dispatch("mouseover", ring("openai-codex"));
+	expect(context, /OpenAI.*5h66%.*Week95%/.test(popover()?.textContent ?? ""), "hovering OpenAI ring must show 5h and weekly windows");
+	tab.dom.dispatch("click", ring("gemini-app"));
+	tab.dom.dispatch("mouseout", ring("gemini-app"), tab.dom.document.body);
+	tab.dom.advance(500);
+	expect(context, popover()?.getAttribute("aria-label") === "Gemini", "clicking a ring must pin its popover");
+	tab.dom.dispatch("click", tab.dom.document.body);
+	expect(context, popover() === null, "clicking outside must close the pinned popover");
+}
+
+function assertTabState(context, tabs, currentSummary, allowed) {
+	for (const tab of [tabs.cachedTab, tabs.reloadedTab, tabs.currentTab]) {
+		expect(context, hasNoExposedDetails(tab.shelf), "shelf attributes and footer must not expose details, codes, timestamps or wire text");
+	}
+	expect(context, tabs.cachedTab.dom.document.querySelector(".pi-quota-bar") === null, "cached chunk tab must not render rings");
+	expect(context, tabs.reloadedTab.dom.document.querySelector(".pi-quota-bar") === null, "reloaded cached chunk tab must not render rings");
+	if (currentSummary === null) return;
+	const matchesAll = allowed.has(currentSummary) && matchesSummaryDom(tabs.cachedTab.shelf, currentSummary) && matchesSummaryDom(tabs.reloadedTab.shelf, currentSummary) && matchesSummaryDom(tabs.currentTab.shelf, currentSummary);
+	expect(context, matchesAll, `cached chunk tab exposed non-summary text: ${String(currentSummary).slice(0, 80)}`);
+}
+
+function replaySessionEvents(context, events, tabs, allowed) {
+	let currentSummary = null;
+	let currentWidget = null;
+	let peakSummary = null;
+	let peakWidget = null;
+	let verifiedPeak = false;
+	for (const event of events) {
+		if (event.kind === "status") {
+			expect(context, event.key === "command:/quota", `unexpected status key ${event.key}`);
+			currentSummary = event.text;
+		} else {
+			expect(context, event.key === "Quota details", `unexpected widget key ${event.key}`);
+			currentWidget = event.lines;
+		}
+		for (const tab of [tabs.cachedTab, tabs.reloadedTab, tabs.currentTab]) applyUiEvent(tab, event);
+		assertTabState(context, tabs, currentSummary, allowed);
+		if (currentSummary === EXPECTED_SUMMARY && currentWidget?.[0] === EXPECTED_SUMMARY) {
+			peakSummary = currentSummary;
+			peakWidget = currentWidget;
+			if (!verifiedPeak) {
+				verifyCurrentTabRings(context, tabs.currentTab);
+				verifiedPeak = true;
+			}
+		}
+	}
+	return { currentSummary, currentWidget, peakSummary, peakWidget, verifiedPeak };
+}
+
+function checkArrivalOrders(context, FakeDom, diskChunk, summary, lines) {
+	for (const order of ["script-first", "status-first", "widget-first"]) {
+		const dom = new FakeDom(Date.now());
+		const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+		if (order === "script-first") vm.runInNewContext(diskChunk, { self: dom.window, window: dom.window, document: dom.document });
+		if (order !== "widget-first") controller.setStatus("command:/quota", summary);
+		if (order === "status-first") vm.runInNewContext(diskChunk, { self: dom.window, window: dom.window, document: dom.document });
+		controller.setWidget("Quota details", lines);
+		if (order === "widget-first") {
+			vm.runInNewContext(diskChunk, { self: dom.window, window: dom.window, document: dom.document });
+			controller.setStatus("command:/quota", summary);
+		}
+		dom.advance(60);
+		expect(context, controller.shelf.querySelectorAll(".pi-quota-bar [data-qb-provider]").length === 4, `arrival order ${order} must render four rings`);
+	}
+}
+
+async function checkCachedAndCurrentBrowser(context) {
+	const box = sandboxOf(context);
+	const directory = join(box.root, "pi-web-session");
+	const layout = fakePiWeb(directory);
+	const cachedChunk = readText(layout) ?? "";
+	const firstOutcome = extensionRun(context, directory);
+	recordOutcome(context, firstOutcome);
+	const diskChunk = readText(layout) ?? "";
+	expect(context, !cachedChunk.includes(MARKER_START) && diskChunk.includes(MARKER_START), "cached layout must predate the session_start patch on disk");
+	const secondOutcome = extensionRun(context, directory);
+	recordOutcome(context, secondOutcome);
+	expect(context, readText(layout) === diskChunk, "restarting on an already patched Pi Web must not rewrite layout on disk");
+	const { FakeDom } = await import(pathToFileURL(join(ROOT, "tests", "support", "fake-dom.ts")).href);
+	const tabs = {
+		cachedTab: createShelfTab(FakeDom, cachedChunk),
+		reloadedTab: createShelfTab(FakeDom, cachedChunk),
+		currentTab: createShelfTab(FakeDom, diskChunk),
+	};
+	const allowed = validShortSummaries();
+	const firstReplay = replaySessionEvents(context, firstOutcome.events, tabs, allowed);
+	expect(context, firstReplay.verifiedPeak && firstReplay.currentSummary === null && firstReplay.currentWidget === null, "first session must reach four-provider rings and clear on shutdown");
+	expect(context, tabs.currentTab.dom.document.querySelector(".pi-quota-bar") === null, "shutdown must remove rings from current tab");
+	const secondReplay = replaySessionEvents(context, secondOutcome.events, tabs, allowed);
+	expect(context, secondReplay.verifiedPeak, "unchanged restart session must also display summary in cached tabs and four rings in current tab");
+	checkArrivalOrders(context, FakeDom, diskChunk, firstReplay.peakSummary, firstReplay.peakWidget);
+}
+
+async function checkLegacyWire(context, script) {
+	const page = await browserPage(script, LEGACY_WIRE);
+	const rings = page.item.querySelectorAll("[data-qb-provider]").map((ring) => `${ring.getAttribute("data-qb-provider")}:${/stroke-dasharray="([^"]+)"/.exec(ring.innerHTML)?.[1]}`);
+	expect(context, page.item.getAttribute("data-pi-quota-bar") === "1", "the legacy wire status item must be marked");
+	expect(context, rings.join(",") === "claude-code:34.68 75.40,gemini-app:45.24 75.40,antigravity:17.34 75.40,openai-codex:49.76 75.40", `legacy wire rings (got ${rings.join(",")})`);
 	page.item.children[0].textContent = EXPECTED_SUMMARY;
 	page.dom.mutate();
 	page.dom.advance(100);
-	expect(context, !page.item.hasAttribute("data-pi-quota-bar") && page.item.querySelector(".pi-quota-bar") === null, "switching to the summary must restore the item");
+	expect(context, !page.item.hasAttribute("data-pi-quota-bar") && page.item.querySelector(".pi-quota-bar") === null, "switching to the summary without a details widget must restore the item");
+}
+
+async function checkBrowser(context) {
+	await checkCachedAndCurrentBrowser(context);
+	const script = await patchedScript(context);
+	await checkLegacyWire(context, script);
 	await checkCommandButton(context, script);
 	await checkHostileTexts(context, script);
 }
 
-/** Pi Web 0.22 以降、拡張がカスタムフッターを持つと、ステータスはコマンドのボタンとしてだけ残る */
+/** Pi Web 0.22 以降、旧ワイヤ文字列のコマンドボタンに対する後方互換検査 */
 async function checkCommandButton(context, script) {
-	const page = await browserPage(script, wireString(context), "command");
+	const page = await browserPage(script, LEGACY_WIRE, "command");
 	const bar = page.item.nextElementSibling;
 	expect(context, page.item.getAttribute("data-pi-quota-bar") === "1" && bar?.getAttribute("data-qb-beside") === "1", "a wire command button must get its rings right after it");
 	expect(context, bar.querySelectorAll("[data-qb-provider]").length === 4 && page.item.children.length === 0, "the rings must sit beside the button, not inside it");

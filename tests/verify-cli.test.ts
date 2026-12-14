@@ -75,3 +75,12 @@ test("T262 run browser は当てたチャンクのスクリプトをリング・
 	const broken = verify(t, ["run", "browser"], { PI_QUOTA_BAR_VERIFY_BREAK: "browser" });
 	assert.equal(broken.status, 1);
 });
+
+test("T305 検証 CLI の browser は未適用キャッシュでの再読込と同時に現行タブへ同じ実拡張の出力を渡し、旧タブでは要約、現行タブでは4社のリングと全枠のポップオーバーを表示する", posixOnly, (testContext) => {
+	const browserOnly = verify(testContext, ["run", "browser"]);
+	assert.equal(browserOnly.status, 0, browserOnly.stdout + browserOnly.stderr);
+	assert.deepEqual(browserOnly.lines, ["ok browser", "verify: 1 passed, 0 failed"]);
+	const fullRun = verify(testContext, ["run"]);
+	assert.equal(fullRun.status, 0, fullRun.stdout + fullRun.stderr);
+	assert.equal(fullRun.lines[fullRun.lines.length - 1], "verify: 6 passed, 0 failed");
+});
