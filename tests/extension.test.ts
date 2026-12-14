@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import vm from "node:vm";
 import { MARKER_START } from "../src/pi-web/patch.ts";
 import { configWith } from "./support/fixtures.ts";
+import { FakeDom } from "./support/fake-dom.ts";
 import { command, fakeSession, harness, LAYOUT, okResult, PI_WEB, settle, staticAdapter } from "./support/extension-harness.ts";
 
 // Pi Web はキーが command:/… のステータスを、その命令を送るボタンにする。拡張がカスタムフッターを持つ画面でも、残るのはこのボタンだけ
@@ -202,4 +204,42 @@ test("T224 /quota の Notes に、設定の problems と statusLine が foreign 
 	const text = session.notices[0]![0];
 	assert.match(text, /Notes:\n {2}- config: ring must be/);
 	assert.match(text, /- Claude Code: PI_CLAUDE_CODE_STATUS_LINE_COMMAND already runs another command/);
+});
+
+test("T304 書き足す前の layout を持つ画面で session_start の全送信を時系列に描くと、最初から最後までボタン・親の属性・全件フッターの残量欄が短い要約と一致し、内訳もワイヤも混ざらない", async () => {
+	const { host, files, clock } = harness({ piWeb: true });
+	const cachedLayout = files.read(LAYOUT)!;
+	assert.equal(cachedLayout.includes(MARKER_START), false);
+	const session = fakeSession();
+	await host.emit("session_start", session.context);
+	await settle();
+	assert.equal(files.read(LAYOUT)!.includes(MARKER_START), true);
+	assert.equal(cachedLayout.includes(MARKER_START), false);
+	const dom = new FakeDom(clock.now);
+	vm.runInNewContext(cachedLayout, { self: dom.window, window: dom.window, document: dom.document });
+	const activeStatuses = new Map<string, string>();
+	const expectedSteps = ["Quota: Claude 46%", "Quota: Claude 46% · Gemini 60%", "Quota: Claude 46% · Gemini 60% · Antigravity 23%"];
+	let shownCount = 0;
+	for (const [key, text] of session.statuses) {
+		if (text === undefined) activeStatuses.delete(key);
+		else activeStatuses.set(key, text);
+		const shelf = dom.renderStatusShelf(activeStatuses, { withFooter: true });
+		dom.mutate();
+		dom.advance(100);
+		assert.equal(dom.document.querySelector(".pi-quota-bar"), null);
+		if (activeStatuses.size === 0) continue;
+		const expected = expectedSteps[shownCount];
+		shownCount += 1;
+		const button = shelf.querySelector(".extension-status-command")!;
+		const statusLine = shelf.querySelector(".extension-status-line")!;
+		const footer = shelf.querySelector("pre.extension-footer")!;
+		assert.equal(text, expected);
+		assert.equal(button.textContent, expected);
+		assert.equal(button.getAttribute("title"), `${expected} · /quota`);
+		assert.equal(button.getAttribute("aria-label"), `${expected} (/quota)`);
+		assert.equal(statusLine.getAttribute("title"), expected);
+		assert.equal(statusLine.getAttribute("aria-label"), expected);
+		assert.equal(footer.textContent, expected);
+	}
+	assert.equal(shownCount, expectedSteps.length);
 });

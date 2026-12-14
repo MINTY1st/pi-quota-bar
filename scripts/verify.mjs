@@ -300,7 +300,60 @@ async function browserPage(script, wire, kind = "text") {
 	return { dom, item, ring, popover: () => dom.document.querySelector("#pi-quota-bar-popover") };
 }
 
+function validShortSummaries() {
+	const parts = ["Claude 46%", "Gemini 60%", "Antigravity 23%", "OpenAI 66%"];
+	const allowed = new Set();
+	for (let mask = 1; mask < 1 << parts.length; mask += 1) {
+		const chosen = parts.filter((_, index) => (mask & (1 << index)) !== 0);
+		allowed.add(`Quota: ${chosen.join(" · ")}`);
+	}
+	return allowed;
+}
+
+function matchesSummaryDom(shelf, text) {
+	const button = shelf.querySelector(".extension-status-command");
+	const statusLine = shelf.querySelector(".extension-status-line");
+	const footer = shelf.querySelector("pre.extension-footer");
+	if (button === null || statusLine === null || footer === null) return false;
+	const buttonMatches = button.textContent === text && button.getAttribute("title") === `${text} · /quota` && button.getAttribute("aria-label") === `${text} (/quota)`;
+	const lineMatches = statusLine.getAttribute("title") === text && statusLine.getAttribute("aria-label") === text;
+	return buttonMatches && lineMatches && footer.textContent === text;
+}
+
+async function checkCachedBrowser(context) {
+	const box = sandboxOf(context);
+	const directory = join(box.root, "pi-web-cached");
+	const layout = fakePiWeb(directory);
+	const cachedChunk = readText(layout) ?? "";
+	const outcome = extensionRun(context, directory);
+	context.notices.push(...outcome.notices.map(([message]) => message), ...outcome.statuses.map(([, text]) => text ?? ""));
+	const diskChunk = readText(layout) ?? "";
+	expect(context, !cachedChunk.includes(MARKER_START) && diskChunk.includes(MARKER_START), "cached layout must predate the session_start patch on disk");
+	const { FakeDom } = await import(pathToFileURL(join(ROOT, "tests", "support", "fake-dom.ts")).href);
+	const cachedDom = new FakeDom(Date.now());
+	vm.runInNewContext(cachedChunk, { self: cachedDom.window, window: cachedDom.window, document: cachedDom.document });
+	const allowed = validShortSummaries();
+	const activeStatuses = new Map();
+	let shownCount = 0;
+	let lastShown = null;
+	for (const [key, text] of outcome.statuses) {
+		expect(context, key === "command:/quota", `cached browser received unexpected status key ${key}`);
+		if (text === null) activeStatuses.delete(key);
+		else activeStatuses.set(key, text);
+		const shelf = cachedDom.renderStatusShelf(activeStatuses, { withFooter: true });
+		cachedDom.mutate();
+		cachedDom.advance(100);
+		expect(context, cachedDom.document.querySelector(".pi-quota-bar") === null, "cached layout tab must not render rings without the patched script");
+		if (activeStatuses.size === 0) continue;
+		shownCount += 1;
+		lastShown = text;
+		expect(context, allowed.has(text) && matchesSummaryDom(shelf, text), `cached chunk tab exposed non-summary text: ${String(text).slice(0, 80)}`);
+	}
+	expect(context, shownCount > 0 && lastShown === EXPECTED_SUMMARY && activeStatuses.size === 0, "cached chunk tab must show the four-provider summary before shutdown clears it");
+}
+
 async function checkBrowser(context) {
+	await checkCachedBrowser(context);
 	const script = await patchedScript(context);
 	const page = await browserPage(script, wireString(context));
 	const rings = page.item.querySelectorAll("[data-qb-provider]").map((ring) => `${ring.getAttribute("data-qb-provider")}:${/stroke-dasharray="([^"]+)"/.exec(ring.innerHTML)?.[1]}`);

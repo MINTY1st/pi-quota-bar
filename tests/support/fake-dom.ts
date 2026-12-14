@@ -384,4 +384,56 @@ export class FakeDom {
 		item.textContent = label;
 		return item;
 	}
+
+	/** Pi Web のステータスの Map を棚のボタン・status 行属性・全件カスタムフッターへそのまま描く */
+	renderStatusShelf(statuses: ReadonlyMap<string, string>, options: { withFooter?: boolean } = {}): FakeNode {
+		const withFooter = options.withFooter ?? true;
+		const body = this.document.body as FakeNode;
+		let shelf = body.querySelector(".extension-status-shelf");
+		if (shelf === null) {
+			shelf = body.appendChild(this.createElement("div"));
+			shelf.className = "extension-status-shelf";
+		}
+		shelf.childNodes = [];
+		const statusLine = shelf.appendChild(this.createElement("div"));
+		statusLine.className = "extension-status-line";
+		statusLine.setAttribute("role", "status");
+		const textContainer = statusLine.appendChild(this.createElement("span"));
+		textContainer.className = "extension-status-text";
+		const visibleLabels = populateStatusItems(this, textContainer, statuses, withFooter);
+		if (visibleLabels.length > 0) {
+			const joined = visibleLabels.join(" · ");
+			statusLine.setAttribute("title", joined);
+			statusLine.setAttribute("aria-label", joined);
+		}
+		if (withFooter && statuses.size > 0) {
+			const footer = shelf.appendChild(this.createElement("pre"));
+			footer.className = "extension-footer";
+			footer.textContent = [...statuses.values()].join(" · ");
+		}
+		return shelf;
+	}
+}
+
+function populateStatusItems(dom: FakeDom, container: FakeNode, statuses: ReadonlyMap<string, string>, withFooter: boolean): string[] {
+	const visibleLabels: string[] = [];
+	for (const [key, rawText] of statuses) {
+		if (key.startsWith("command:/")) {
+			const commandName = key.slice("command:".length);
+			const collapsed = rawText.trim().replace(/[\t\r\n ]+/g, " ");
+			const button = container.appendChild(dom.createElement("button"));
+			button.className = "extension-status-item extension-status-command";
+			button.setAttribute("type", "button");
+			button.setAttribute("title", `${collapsed} · ${commandName}`);
+			button.setAttribute("aria-label", `${collapsed} (${commandName})`);
+			button.textContent = collapsed;
+			visibleLabels.push(collapsed);
+		} else if (!withFooter) {
+			const item = container.appendChild(dom.createElement("span"));
+			item.className = "extension-status-item";
+			item.appendChild(dom.createElement("span")).textContent = rawText;
+			visibleLabels.push(rawText);
+		}
+	}
+	return visibleLabels;
 }
