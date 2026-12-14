@@ -307,3 +307,105 @@ test("T306 適用済みで書き換えなしの再開始でも、新しいセッ
 	assert.equal(shelf.querySelector(".extension-status-command")?.textContent, expectedSummary);
 	assert.equal(shelf.querySelector("pre.extension-footer")?.textContent, expectedSummary);
 });
+
+async function checkNonWebModes(): Promise<void> {
+	const terminal = harness();
+	const terminalSession = fakeSession();
+	await terminal.host.emit("session_start", terminalSession.context);
+	await settle();
+	assert.deepEqual(lastStatus(terminalSession), [KEY, "Quota: Claude 46% · Gemini 60% · Antigravity 23%"]);
+	assert.deepEqual(terminalSession.widgets, []);
+
+	const patchOff = harness({ piWeb: true, config: configWith({ webPatch: false }) });
+	const patchOffSession = fakeSession();
+	await patchOff.host.emit("session_start", patchOffSession.context);
+	await settle();
+	assert.equal(lastStatus(patchOffSession)?.[1], "Quota: Claude 46% · Gemini 60% · Antigravity 23%");
+	assert.deepEqual(patchOffSession.widgets, []);
+
+	const brokenPatch = harness({ piWeb: true });
+	brokenPatch.files.stored.set(LAYOUT, "console.log(0)");
+	const brokenSession = fakeSession();
+	await brokenPatch.host.emit("session_start", brokenSession.context);
+	await settle();
+	assert.equal(lastStatus(brokenSession)?.[1], "Quota: Claude 46% · Gemini 60% · Antigravity 23%");
+	assert.deepEqual(brokenSession.widgets, []);
+
+	const noUi = harness({ piWeb: true });
+	const noUiSession = fakeSession({ hasUI: false });
+	await noUi.host.emit("session_start", noUiSession.context);
+	await settle();
+	assert.deepEqual(noUiSession.statuses, []);
+	assert.deepEqual(noUiSession.widgets, []);
+}
+
+async function checkWebEdgeModes(): Promise<void> {
+	const statusOffReady = harness({ piWeb: true, config: configWith({ statusText: false }) });
+	const statusOffSession = fakeSession();
+	await statusOffReady.host.emit("session_start", statusOffSession.context);
+	await settle();
+	assert.equal(lastStatus(statusOffSession)?.[1], "Quota: Claude 46% · Gemini 60% · Antigravity 23%");
+	assert.equal(statusOffSession.widgets[statusOffSession.widgets.length - 1]?.[0], "Quota details");
+
+	const withoutWidgetHost = harness({ piWeb: true });
+	const noWidgetSession = fakeSession({ withoutWidget: true });
+	await withoutWidgetHost.host.emit("session_start", noWidgetSession.context);
+	await settle();
+	assert.equal(lastStatus(noWidgetSession)?.[1], "Quota: Claude 46% · Gemini 60% · Antigravity 23%");
+	await command(withoutWidgetHost.host, "", noWidgetSession.context);
+	assert.match(noWidgetSession.notices[noWidgetSession.notices.length - 1]![0], /Quota \(remaining\)/);
+
+	const failingWidgetHost = harness({ piWeb: true });
+	const failingWidgetSession = fakeSession({ failWidget: true });
+	await failingWidgetHost.host.emit("session_start", failingWidgetSession.context);
+	await settle();
+	assert.equal(lastStatus(failingWidgetSession)?.[1], "Quota: Claude 46% · Gemini 60% · Antigravity 23%");
+	await assert.doesNotReject(failingWidgetHost.host.emit("session_shutdown", failingWidgetSession.context));
+}
+
+async function checkZeroAndShutdown(): Promise<void> {
+	const zeroTargets = harness({ piWeb: true, config: configWith({ providers: [] }) });
+	const zeroSession = fakeSession();
+	await zeroTargets.host.emit("session_start", zeroSession.context);
+	await settle();
+	await zeroTargets.host.emit("session_shutdown", zeroSession.context);
+	assert.deepEqual(zeroSession.widgets, []);
+
+	const shrinkingAdapter = staticAdapter("claude-code", "Claude", [okResult(46), { kind: "unavailable", reason: "NOT_SIGNED_IN" }], true);
+	const shrinking = harness({ piWeb: true, adapters: [shrinkingAdapter], config: configWith({ providers: ["claude-code"] }) });
+	const shrinkSession = fakeSession();
+	await shrinking.host.emit("session_start", shrinkSession.context);
+	await settle();
+	assert.equal(shrinkSession.widgets.length, 1);
+	await shrinking.collector.refresh();
+	assert.deepEqual(lastStatus(shrinkSession), [KEY, undefined]);
+	assert.deepEqual(shrinkSession.widgets[shrinkSession.widgets.length - 1], ["Quota details", undefined]);
+
+	let finishSlow: () => void = () => {};
+	const slow = { id: "gemini-app", displayName: "Gemini", cheap: false, fetch: () => new Promise<ReturnType<typeof okResult>>((resolve) => (finishSlow = () => resolve(okResult(55)))) };
+	const shutdownHost = harness({ piWeb: true, adapters: [staticAdapter("claude-code", "Claude", [okResult(46)], true), slow], config: configWith({ providers: ["claude-code", "gemini-app"] }) });
+	const activeSession = fakeSession();
+	await shutdownHost.host.emit("session_start", activeSession.context);
+	await settle();
+	let failStatusNow = true;
+	const originalSetStatus = activeSession.context.ui.setStatus;
+	activeSession.context.ui.setStatus = (key, text) => {
+		if (failStatusNow) throw new Error("status closed");
+		originalSetStatus(key, text);
+	};
+	await assert.doesNotReject(shutdownHost.host.emit("session_shutdown", activeSession.context));
+	assert.deepEqual(activeSession.widgets[activeSession.widgets.length - 1], ["Quota details", undefined]);
+	failStatusNow = false;
+	const statusesAfterShutdown = activeSession.statuses.length;
+	const widgetsAfterShutdown = activeSession.widgets.length;
+	finishSlow();
+	await settle();
+	assert.equal(activeSession.statuses.length, statusesAfterShutdown);
+	assert.equal(activeSession.widgets.length, widgetsAfterShutdown);
+}
+
+test("T314 端末・適用失敗・webPatch 無効・statusText 無効・表示対象ゼロ・UI 不在・終了時は各表示条件を守り、ウィジェットがなくても要約やコマンドを損なわない", async () => {
+	await checkNonWebModes();
+	await checkWebEdgeModes();
+	await checkZeroAndShutdown();
+});

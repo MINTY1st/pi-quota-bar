@@ -10,7 +10,7 @@ import type { StatusLineResult } from "./providers/claude-code.ts";
 import { syncPiWeb } from "./pi-web/auto.ts";
 import type { SyncResult } from "./pi-web/auto.ts";
 import { locatePiWeb, notFoundLines, patchPiWeb } from "./pi-web/sync.ts";
-import { buildDetailsTable, detailsWidgetKey } from "./view/details.ts";
+import { buildDetailsTable } from "./view/details.ts";
 import { renderReport, summaryLine } from "./view/summary.ts";
 
 export interface ExtensionOptions {
@@ -82,11 +82,11 @@ function renderWidget(session: Session, context: HostContext, now: number): void
 		return;
 	}
 	const joined = details.lines.join("\n");
-	if (joined === session.lastWidget) return;
-	session.lastWidget = joined;
-	session.widgetKey = details.key;
+	if (joined === session.lastWidget || context.ui.setWidget === undefined) return;
 	try {
-		context.ui.setWidget?.(details.key, details.lines);
+		context.ui.setWidget(details.key, details.lines);
+		session.lastWidget = joined;
+		session.widgetKey = details.key;
 	} catch {
 		// ウィジェット障害で collector や要約を止めない
 	}
@@ -138,8 +138,9 @@ function onShutdown(session: Session, context: HostContext): void {
 	session.unsubscribe?.();
 	session.unsubscribe = undefined;
 	session.options.timers.clearTimeout(session.turnTimer);
-	const previousKey = session.widgetKey ?? (session.mode === "web" ? detailsWidgetKey(session.config.locale) : undefined);
+	const previousKey = session.widgetKey;
 	session.widgetKey = undefined;
+	session.lastWidget = undefined;
 	session.context = undefined;
 	try {
 		context.ui.setStatus(STATUS_KEY, undefined);
