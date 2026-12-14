@@ -227,6 +227,30 @@ function parseInto(root: FakeNode, html: string): void {
 	}
 }
 
+interface ObserverRegistration {
+	target: FakeNode | undefined;
+	options: { childList?: boolean; subtree?: boolean; characterData?: boolean; attributes?: boolean; attributeFilter?: string[] };
+}
+
+export type PiWebVersion = "0.20.0" | "0.22.0" | "0.22.1";
+
+export interface PiWebShelfOptions {
+	version: PiWebVersion;
+	withFooter: boolean;
+	propsSuffix?: string;
+}
+
+export interface PiWebShelfController {
+	readonly shelf: FakeNode;
+	readonly version: PiWebVersion;
+	readonly hasFooter: boolean;
+	readonly propsKey: string;
+	setStatus(key: string, text: string | undefined): void;
+	setWidget(key: string, lines: readonly string[] | undefined): void;
+	toggleWidget(key: string): void;
+	remove(): void;
+}
+
 interface Timer {
 	id: number;
 	due: number;
@@ -240,6 +264,7 @@ export class FakeDom {
 	readonly warnings: unknown[][] = [];
 	readonly events: FakeEvent[] = [];
 	readonly observers: Array<() => void> = [];
+	private readonly observerEntries: Array<{ callback: () => void; registrations: ObserverRegistration[] }> = [];
 	private readonly listeners = new Map<string, Listener[]>();
 	private timers: Timer[] = [];
 	private nextTimer = 1;
@@ -281,11 +306,18 @@ export class FakeDom {
 	private buildWindow(): Record<string, unknown> {
 		const dom = this;
 		class Observer {
+			private readonly entry: { callback: () => void; registrations: ObserverRegistration[] };
 			constructor(callback: () => void) {
 				dom.observers.push(callback);
+				this.entry = { callback, registrations: [] };
+				dom.observerEntries.push(this.entry);
 			}
-			observe(): void {}
-			disconnect(): void {}
+			observe(target?: FakeNode, options: ObserverRegistration["options"] = {}): void {
+				this.entry.registrations.push({ target, options });
+			}
+			disconnect(): void {
+				this.entry.registrations.length = 0;
+			}
 		}
 		return {
 			document: this.document,
@@ -325,9 +357,30 @@ export class FakeDom {
 		this.now = end;
 	}
 
-	/** MutationObserver に変化を知らせる */
+	/** MutationObserver（子要素・文字列の変更を監視するもの）に変化を知らせる */
 	mutate(): void {
-		for (const callback of this.observers) callback();
+		for (const entry of this.observerEntries) {
+			const acceptsTree = entry.registrations.length === 0 || entry.registrations.some((registration) => Boolean(registration.options.childList || registration.options.characterData));
+			if (acceptsTree) entry.callback();
+		}
+	}
+
+	/** 指定要素の属性変更を監視する MutationObserver だけに知らせる */
+	mutateAttribute(target: FakeNode, attributeName: string): void {
+		for (const entry of this.observerEntries) {
+			const matches = entry.registrations.some((registration) => {
+				if (!registration.options.attributes) return false;
+				const filter = registration.options.attributeFilter;
+				if (filter !== undefined && !filter.includes(attributeName)) return false;
+				if (registration.target === target) return true;
+				return Boolean(registration.options.subtree && registration.target?.contains(target));
+			});
+			if (matches) entry.callback();
+		}
+	}
+
+	createPiWebShelf(options: PiWebShelfOptions): PiWebShelfController {
+		return buildPiWebShelf(this, options);
 	}
 
 	dispatch(type: string, target: FakeNode | null, relatedTarget: FakeNode | null = null): FakeEvent {
@@ -436,4 +489,272 @@ function populateStatusItems(dom: FakeDom, container: FakeNode, statuses: Readon
 		}
 	}
 	return visibleLabels;
+}
+
+const DEFAULT_PROPS_SUFFIX: Record<PiWebVersion, string> = {
+	"0.20.0": "8cd12253b448cc13",
+	"0.22.0": "8cd12253b448cc13",
+	"0.22.1": "592e908d1f592e43",
+};
+
+interface ShelfInternalState {
+	readonly dom: FakeDom;
+	readonly shelf: FakeNode;
+	readonly triggersBox: FakeNode;
+	readonly panelContainer: FakeNode;
+	readonly statusLine: FakeNode;
+	readonly statusTextBox: FakeNode;
+	footerNode: FakeNode | null;
+	readonly version: PiWebVersion;
+	readonly hasFooter: boolean;
+	readonly propsKey: string;
+	readonly statuses: Map<string, string>;
+	readonly statusNodes: Map<string, FakeNode>;
+	readonly widgets: Map<string, string[]>;
+	readonly triggerNodes: Map<string, FakeNode>;
+	readonly updatingTimers: Map<string, number>;
+	openWidgetKey: string | null;
+	userToggled: boolean;
+}
+
+function sameLines(left: readonly string[], right: readonly string[]): boolean {
+	return left.length === right.length && left.every((line, index) => line === right[index]);
+}
+
+function syncReactShelfProps(internal: ShelfInternalState): void {
+	const widgetRecords = [...internal.widgets.entries()].map(([key, lines]) => ({ key, lines: [...lines], placement: undefined }));
+	const widgetChild = { props: { widgets: widgetRecords, children: { props: { className: "extension-status-line" } } } };
+	const shelfProps =
+		internal.version === "0.20.0"
+			? { className: "extension-status-shelf", children: widgetChild }
+			: { className: "extension-status-shelf", children: [widgetChild, internal.hasFooter ? { props: { className: "extension-footer" } } : null] };
+	Object.defineProperty(internal.shelf, internal.propsKey, { value: shelfProps, writable: true, enumerable: true, configurable: true });
+}
+
+function syncInitialWidgetSelection(internal: ShelfInternalState): void {
+	if (!internal.userToggled && internal.openWidgetKey === null) {
+		for (const [key, lines] of internal.widgets) {
+			if (lines.length === 2 || lines.length === 3) {
+				internal.openWidgetKey = key;
+				break;
+			}
+		}
+	}
+	const openLines = internal.openWidgetKey === null ? undefined : internal.widgets.get(internal.openWidgetKey);
+	if (openLines !== undefined && openLines.length === 0) internal.openWidgetKey = null;
+}
+
+function populateTriggerButton(internal: ShelfInternalState, node: FakeNode, key: string, lineCount: number): void {
+	node.className = internal.updatingTimers.has(key) ? "extension-widget-trigger is-updating" : "extension-widget-trigger";
+	node.setAttribute("type", "button");
+	node.setAttribute("aria-expanded", internal.openWidgetKey === key ? "true" : "false");
+	node.setAttribute("title", `${key} (${lineCount})`);
+	node.setAttribute("aria-label", `${key} (${lineCount})`);
+	node.childNodes = [];
+	const keySpan = node.appendChild(internal.dom.createElement("span"));
+	keySpan.className = "extension-widget-key";
+	keySpan.textContent = key;
+}
+
+function renderShelfWidgets(internal: ShelfInternalState): void {
+	syncInitialWidgetSelection(internal);
+	internal.triggersBox.childNodes = [];
+	for (const [key, lines] of internal.widgets) {
+		const wantsButton = lines.length > 0;
+		let node = internal.triggerNodes.get(key);
+		if (node === undefined || (node.tagName === "BUTTON") !== wantsButton) {
+			node = internal.dom.createElement(wantsButton ? "button" : "div");
+			internal.triggerNodes.set(key, node);
+		}
+		if (wantsButton) populateTriggerButton(internal, node, key, lines.length);
+		internal.triggersBox.appendChild(node);
+	}
+	renderOpenWidgetPanel(internal);
+}
+
+function renderOpenWidgetPanel(internal: ShelfInternalState): void {
+	internal.panelContainer.childNodes = [];
+	if (internal.openWidgetKey === null) return;
+	const lines = internal.widgets.get(internal.openWidgetKey);
+	if (!lines || lines.length === 0) return;
+	const panel = internal.panelContainer.appendChild(internal.dom.createElement("div"));
+	panel.className = "extension-widget-panel";
+	const content = panel.appendChild(internal.dom.createElement("pre"));
+	content.className = "extension-widget-content";
+	content.textContent = lines.join("\n");
+}
+
+function renderShelfStatuses(internal: ShelfInternalState): void {
+	const visibleLabels: string[] = [];
+	for (const [key, node] of [...internal.statusNodes]) {
+		const shown = internal.statuses.has(key) && (key.startsWith("command:/") || !internal.hasFooter);
+		if (!shown) {
+			node.remove();
+			internal.statusNodes.delete(key);
+		}
+	}
+	for (const [key, rawText] of internal.statuses) {
+		if (key.startsWith("command:/")) {
+			const commandName = key.slice("command:".length);
+			const collapsed = rawText.trim().replace(/[\t\r\n ]+/g, " ");
+			let button = internal.statusNodes.get(key);
+			if (!button) {
+				button = internal.statusTextBox.appendChild(internal.dom.createElement("button"));
+				button.className = "extension-status-item extension-status-command";
+				button.setAttribute("type", "button");
+				internal.statusNodes.set(key, button);
+			}
+			button.setAttribute("title", `${collapsed} · ${commandName}`);
+			button.setAttribute("aria-label", `${collapsed} (${commandName})`);
+			button.textContent = collapsed;
+			visibleLabels.push(collapsed);
+		} else if (!internal.hasFooter) {
+			let item = internal.statusNodes.get(key);
+			if (!item) {
+				item = internal.statusTextBox.appendChild(internal.dom.createElement("span"));
+				item.className = "extension-status-item";
+				item.appendChild(internal.dom.createElement("span"));
+				internal.statusNodes.set(key, item);
+			}
+			item.children[0]!.textContent = rawText;
+			visibleLabels.push(rawText);
+		}
+	}
+	applyLineAndFooter(internal, visibleLabels);
+}
+
+function applyLineAndFooter(internal: ShelfInternalState, visibleLabels: readonly string[]): void {
+	if (visibleLabels.length > 0) {
+		const joined = visibleLabels.join(" · ");
+		internal.statusLine.setAttribute("title", joined);
+		internal.statusLine.setAttribute("aria-label", joined);
+	} else {
+		internal.statusLine.removeAttribute("title");
+		internal.statusLine.removeAttribute("aria-label");
+	}
+	if (internal.hasFooter && internal.statuses.size > 0) {
+		if (!internal.footerNode) {
+			internal.footerNode = internal.shelf.appendChild(internal.dom.createElement("pre"));
+			internal.footerNode.className = "extension-footer";
+		}
+		internal.footerNode.textContent = [...internal.statuses.values()].join(" · ");
+	} else if (internal.footerNode) {
+		internal.footerNode.remove();
+		internal.footerNode = null;
+	}
+}
+
+function pulseWidgetTrigger(internal: ShelfInternalState, key: string): void {
+	const setTimer = internal.dom.window.setTimeout as (callback: () => void, delay: number) => number;
+	const clearTimer = internal.dom.window.clearTimeout as (id: number) => void;
+	const previousTimer = internal.updatingTimers.get(key);
+	if (previousTimer !== undefined) clearTimer(previousTimer);
+	const trigger = internal.triggerNodes.get(key);
+	const hadPulse = trigger?.classList.contains("is-updating") ?? false;
+	const timerId = setTimer(() => {
+		internal.updatingTimers.delete(key);
+		const currentTrigger = internal.triggerNodes.get(key);
+		if (currentTrigger && currentTrigger.tagName === "BUTTON") {
+			currentTrigger.className = "extension-widget-trigger";
+			internal.dom.mutateAttribute(currentTrigger, "class");
+		}
+	}, 1100);
+	internal.updatingTimers.set(key, timerId);
+	if (trigger && trigger.tagName === "BUTTON" && !hadPulse) {
+		trigger.className = "extension-widget-trigger is-updating";
+		internal.dom.mutateAttribute(trigger, "class");
+	}
+}
+
+function deleteShelfWidget(internal: ShelfInternalState, key: string): void {
+	if (!internal.widgets.has(key)) return;
+	internal.widgets.delete(key);
+	internal.triggerNodes.delete(key);
+	if (internal.openWidgetKey === key) internal.openWidgetKey = null;
+	syncReactShelfProps(internal);
+	renderShelfWidgets(internal);
+	internal.dom.mutate();
+}
+
+function updateShelfWidgetInPlace(internal: ShelfInternalState, key: string, copy: readonly string[]): void {
+	const trigger = internal.triggerNodes.get(key);
+	if (trigger) {
+		trigger.setAttribute("title", `${key} (${copy.length})`);
+		trigger.setAttribute("aria-label", `${key} (${copy.length})`);
+	}
+	renderOpenWidgetPanel(internal);
+	pulseWidgetTrigger(internal, key);
+	if (internal.openWidgetKey === key) internal.dom.mutate();
+}
+
+function updateShelfWidget(internal: ShelfInternalState, key: string, lines: readonly string[] | undefined): void {
+	if (lines === undefined) {
+		deleteShelfWidget(internal, key);
+		return;
+	}
+	const previous = internal.widgets.get(key);
+	const copy = [...lines];
+	if (previous !== undefined && sameLines(previous, copy)) return;
+	const inPlace = previous !== undefined && previous.length > 0 && copy.length > 0;
+	internal.widgets.set(key, copy);
+	syncReactShelfProps(internal);
+	if (inPlace) updateShelfWidgetInPlace(internal, key, copy);
+	else {
+		renderShelfWidgets(internal);
+		internal.dom.mutate();
+	}
+}
+
+function createShelfSkeleton(dom: FakeDom, options: PiWebShelfOptions): ShelfInternalState {
+	const body = dom.document.body as FakeNode;
+	const shelf = body.appendChild(dom.createElement("div"));
+	shelf.className = "extension-status-shelf";
+	const panelContainer = shelf.appendChild(dom.createElement("div"));
+	panelContainer.className = "extension-widget-host";
+	const triggersBox = shelf.appendChild(dom.createElement("div"));
+	triggersBox.className = "extension-widget-triggers";
+	const statusLine = shelf.appendChild(dom.createElement("div"));
+	statusLine.className = "extension-status-line";
+	statusLine.setAttribute("role", "status");
+	const statusTextBox = statusLine.appendChild(dom.createElement("span"));
+	statusTextBox.className = "extension-status-text";
+	const hasFooter = options.withFooter && options.version !== "0.20.0";
+	const propsKey = `__reactProps$${options.propsSuffix ?? DEFAULT_PROPS_SUFFIX[options.version]}`;
+	return {
+		dom, shelf, triggersBox, panelContainer, statusLine, statusTextBox, footerNode: null,
+		version: options.version, hasFooter, propsKey,
+		statuses: new Map(), statusNodes: new Map(), widgets: new Map(), triggerNodes: new Map(), updatingTimers: new Map(),
+		openWidgetKey: null, userToggled: false,
+	};
+}
+
+function buildPiWebShelf(dom: FakeDom, options: PiWebShelfOptions): PiWebShelfController {
+	const internal = createShelfSkeleton(dom, options);
+	syncReactShelfProps(internal);
+	return {
+		shelf: internal.shelf,
+		version: internal.version,
+		hasFooter: internal.hasFooter,
+		propsKey: internal.propsKey,
+		setStatus(key, text) {
+			if (text === undefined) internal.statuses.delete(key);
+			else internal.statuses.set(key, text);
+			syncReactShelfProps(internal);
+			renderShelfStatuses(internal);
+			dom.mutate();
+		},
+		setWidget(key, lines) {
+			updateShelfWidget(internal, key, lines);
+		},
+		toggleWidget(key) {
+			internal.userToggled = true;
+			internal.openWidgetKey = internal.openWidgetKey === key ? null : key;
+			renderShelfWidgets(internal);
+			dom.mutate();
+		},
+		remove() {
+			internal.shelf.remove();
+			dom.mutate();
+		},
+	};
 }

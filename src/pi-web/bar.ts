@@ -268,6 +268,172 @@ export function parseWire(text: string): BarModel | undefined {
 	return model;
 }
 
+export function parseUtcSec(text: string): number | undefined {
+	const match = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(text);
+	if (!match) return undefined;
+	const milliseconds = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6]));
+	if (!isFinite(milliseconds) || milliseconds <= 0) return undefined;
+	const epochSec = Math.floor(milliseconds / 1000);
+	return formatUtcSec(epochSec) === text ? epochSec : undefined;
+}
+
+export function providerIdForName(displayName: string): string | undefined {
+	const pairs = SETTINGS.table.providers;
+	for (let index = 0; index < pairs.length; index++) {
+		if (pairs[index][1] === displayName) return pairs[index][0];
+	}
+	return undefined;
+}
+
+export function kindForTableLabel(label: string, words: typeof TABLE.en): string | undefined {
+	const keys = Object.keys(words.kinds);
+	for (let index = 0; index < keys.length; index++) {
+		const kind = keys[index];
+		if (words.kinds[kind] === label) return kind;
+	}
+	return undefined;
+}
+
+export function parseFadeSeconds(fade: string, words: typeof TABLE.en): number | undefined {
+	if (fade.indexOf(words.fadePrefix) !== 0 || fade.slice(fade.length - words.fadeSuffix.length) !== words.fadeSuffix) return undefined;
+	const digits = fade.slice(words.fadePrefix.length, fade.length - words.fadeSuffix.length);
+	if (!/^[1-9][0-9]{1,4}$/.test(digits)) return undefined;
+	const staleSec = Number(digits);
+	return staleSec >= SETTINGS.table.minStaleSec && staleSec <= SETTINGS.table.maxStaleSec ? staleSec : undefined;
+}
+
+export function parseTableRingLine(line: string, words: typeof TABLE.en): { ring: "lowest" | "first"; staleSec: number } | undefined {
+	const parts = line.split(" · ");
+	if (parts.length !== 2 || parts[0].indexOf(words.ringPrefix) !== 0) return undefined;
+	const ringLabel = parts[0].slice(words.ringPrefix.length);
+	const ring = ringLabel === words.rings.lowest ? "lowest" : ringLabel === words.rings.first ? "first" : undefined;
+	const staleSec = parseFadeSeconds(parts[1], words);
+	return ring && staleSec !== undefined ? { ring, staleSec } : undefined;
+}
+
+export function parseTableChecked(segment: string, words: typeof TABLE.en): { ok: true; value: number | null } | { ok: false } {
+	if (segment === words.notChecked) return { ok: true, value: null };
+	const prefix = words.checkedPrefix;
+	const suffix = words.checkedSuffix;
+	if (segment.indexOf(prefix) !== 0 || segment.slice(segment.length - suffix.length) !== suffix) return { ok: false };
+	const timestamp = parseUtcSec(segment.slice(prefix.length, segment.length - suffix.length));
+	return timestamp === undefined ? { ok: false } : { ok: true, value: timestamp };
+}
+
+export function parseTableStatus(segment: string | undefined, words: typeof TABLE.en): { status: string; errorCode: string | null } | undefined {
+	if (segment === undefined) return { status: "ok", errorCode: null };
+	if (segment === words.pending) return { status: "pending", errorCode: null };
+	const prefix = words.failedPrefix;
+	const suffix = words.failedSuffix;
+	if (segment.indexOf(prefix) !== 0 || segment.slice(segment.length - suffix.length) !== suffix) return undefined;
+	const code = segment.slice(prefix.length, segment.length - suffix.length);
+	return /^[A-Z0-9_]{2,40}$/.test(code) ? { status: "error", errorCode: code } : undefined;
+}
+
+export function parseTableProviderLine(line: string, words: typeof TABLE.en): BarProvider | undefined {
+	if (/^\s/.test(line)) return undefined;
+	const parts = line.split(" · ");
+	if (parts.length < 2 || parts.length > 3) return undefined;
+	const id = providerIdForName(parts[0]);
+	const checked = parseTableChecked(parts[1], words);
+	const state = parseTableStatus(parts[2], words);
+	if (!id || !checked.ok || !state) return undefined;
+	return { id, name: parts[0], status: state.status, fetchedAtSec: checked.value, errorCode: state.errorCode, windows: [] };
+}
+
+export function parsePercentCell(cell: string): { ok: true; value: number | null } | { ok: false } {
+	if (cell === "—") return { ok: true, value: null };
+	const match = /^(0|[1-9][0-9]?|100)%$/.exec(cell);
+	return match ? { ok: true, value: Number(match[1]) } : { ok: false };
+}
+
+export function parseResetCell(cell: string): { ok: true; value: number | null } | { ok: false } {
+	if (cell === "—") return { ok: true, value: null };
+	const parsed = parseUtcSec(cell);
+	return parsed === undefined ? { ok: false } : { ok: true, value: parsed };
+}
+
+export function parseTableWindowLine(line: string, words: typeof TABLE.en): BarWindow | undefined {
+	if (line.indexOf("  ") !== 0 || line.charAt(2) === " ") return undefined;
+	const cells = line.slice(2).split(" | ");
+	if (cells.length !== 3) return undefined;
+	const limitMatch = /^([^[\] ]+)(?: \[([A-Za-z0-9._/-]{1,24})\])?$/.exec(cells[0]);
+	if (!limitMatch) return undefined;
+	const kind = kindForTableLabel(limitMatch[1], words);
+	const percent = parsePercentCell(cells[1]);
+	const reset = parseResetCell(cells[2]);
+	if (!kind || !percent.ok || !reset.ok) return undefined;
+	return { kind, scope: limitMatch[2] || undefined, percent: percent.value, resetSec: reset.value };
+}
+
+export function summaryMatchesProviders(summary: string, providers: readonly BarProvider[], words: typeof TABLE.en): boolean {
+	if (summary.indexOf(words.summaryPrefix) !== 0 || providers.length === 0) return false;
+	const tokens = summary.slice(words.summaryPrefix.length).split(" · ");
+	if (tokens.length !== providers.length) return false;
+	for (let index = 0; index < providers.length; index++) {
+		const prefix = `${providers[index].name} `;
+		if (tokens[index].indexOf(prefix) !== 0) return false;
+		const value = tokens[index].slice(prefix.length);
+		if (!/^(?:(?:0|[1-9][0-9]?|100)%|!|–)$/.test(value)) return false;
+	}
+	return true;
+}
+
+export function isCleanTableLines(lines: readonly string[]): boolean {
+	if (lines.length < SETTINGS.table.minLines || lines.length > SETTINGS.table.maxLines) return false;
+	for (let index = 0; index < lines.length; index++) {
+		const line = lines[index];
+		if (typeof line !== "string" || line.length === 0 || line.length > SETTINGS.table.maxLineLength) return false;
+		if (/[\u0000-\u001f\u007f<>&"']/.test(line)) return false;
+	}
+	return true;
+}
+
+export function appendTableWindow(providers: BarProvider[], line: string, words: typeof TABLE.en): boolean {
+	const current = providers[providers.length - 1];
+	if (!current || current.windows.length >= SETTINGS.maxItems) return false;
+	const window = parseTableWindowLine(line, words);
+	if (!window) return false;
+	current.windows.push(window);
+	return true;
+}
+
+export function appendTableProvider(providers: BarProvider[], seen: Record<string, boolean>, line: string, words: typeof TABLE.en): boolean {
+	const provider = parseTableProviderLine(line, words);
+	if (!provider || seen[provider.id] || providers.length >= SETTINGS.table.maxProviders) return false;
+	seen[provider.id] = true;
+	providers.push(provider);
+	return true;
+}
+
+export function collectTableProviders(bodyLines: readonly string[], words: typeof TABLE.en): BarProvider[] | undefined {
+	const providers: BarProvider[] = [];
+	const seen: Record<string, boolean> = {};
+	for (let index = 0; index < bodyLines.length; index++) {
+		const line = bodyLines[index];
+		const ok = line.indexOf("  ") === 0 ? appendTableWindow(providers, line, words) : appendTableProvider(providers, seen, line, words);
+		if (!ok) return undefined;
+	}
+	return providers.length > 0 ? providers : undefined;
+}
+
+export function tableLanguageForKey(expectedKey: string): Lang | undefined {
+	if (expectedKey === SETTINGS.table.en.key) return "en";
+	return expectedKey === SETTINGS.table.ja.key ? "ja" : undefined;
+}
+
+export function parseDetailsTable(lines: readonly string[], expectedSummary: string, expectedKey: string): BarModel | undefined {
+	const lang = tableLanguageForKey(expectedKey);
+	if (!lang || !Array.isArray(lines) || !isCleanTableLines(lines)) return undefined;
+	const words = tableOf(lang);
+	if (lines[0] !== expectedSummary || lines[2] !== words.columns) return undefined;
+	const header = parseTableRingLine(lines[1], words);
+	if (!header) return undefined;
+	const providers = collectTableProviders(lines.slice(3), words);
+	if (!providers || !summaryMatchesProviders(expectedSummary, providers, words)) return undefined;
+	return { lang, ring: header.ring, staleSec: header.staleSec, providers };
+}
+
 
 export interface Ring {
 	percent: number | null;
@@ -332,7 +498,7 @@ export function barHtml(model: BarModel, now: number): string {
 		const attributes = `type="button" class="qb-ring" data-qb-provider="${escapeHtml(provider.id)}" data-qb-level="${ring.level}" data-qb-stale="${ring.stale ? "1" : "0"}" aria-label="${escapeHtml(ringLabel(provider, ring, model.lang))}" aria-expanded="false"`;
 		return `<button ${attributes}>${ringSvg(provider, ring)}</button>`;
 	});
-	// title="" は、祖先の .extension-status-line の title（ワイヤ文字列）がツールチップに出るのを止める
+	// title="" は、祖先の .extension-status-line の title がリング上のツールチップに重なるのを止める
 	return `<span class="qb-pill" title="">${buttons.join("")}</span>`;
 }
 
@@ -429,6 +595,111 @@ export function restoreItem(item: Element): void {
 	item.removeAttribute("data-pi-quota-bar");
 }
 
+export function ownData(target: unknown, name: string): { ok: true; value: unknown } | { ok: false } {
+	if ((typeof target !== "object" && typeof target !== "function") || target === null) return { ok: false };
+	const descriptor = Object.getOwnPropertyDescriptor(target, name);
+	if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value")) return { ok: false };
+	return { ok: true, value: descriptor.value };
+}
+
+export function summaryInfoOfCommand(item: Element): { label: string; key: string } | undefined {
+	if (!isCommandItem(item)) return undefined;
+	const label = (item.textContent || "").trim();
+	const key = label.indexOf(SETTINGS.table.en.summaryPrefix) === 0 ? SETTINGS.table.en.key : label.indexOf(SETTINGS.table.ja.summaryPrefix) === 0 ? SETTINGS.table.ja.key : "";
+	if (key === "") return undefined;
+	if (item.getAttribute("title") !== `${label} · /quota` || item.getAttribute("aria-label") !== `${label} (/quota)`) return undefined;
+	return { label, key };
+}
+
+export function triggersContainerOf(shelf: Element): Element | null {
+	const container = shelf.querySelector(".extension-widget-triggers");
+	if (!container) return null;
+	if (container.closest && container.closest(".extension-status-shelf") !== shelf) return null;
+	return container;
+}
+
+export function isTriggerButton(element: Element | undefined): element is Element {
+	return Boolean(element && element.tagName.toUpperCase() === "BUTTON" && element.classList.contains("extension-widget-trigger"));
+}
+
+export function findShelfSlot(shelf: Element, widgetKey: string): { trigger: Element; slot: number; total: number } | undefined {
+	const container = triggersContainerOf(shelf);
+	if (!container) return undefined;
+	const children = container.children;
+	let slot = -1;
+	for (let index = 0; index < children.length; index++) {
+		const keyNode = children[index].querySelector(".extension-widget-key");
+		if (keyNode && keyNode.textContent === widgetKey) {
+			if (slot !== -1) return undefined;
+			slot = index;
+		}
+	}
+	const trigger = slot < 0 ? undefined : children[slot];
+	return isTriggerButton(trigger) ? { trigger, slot, total: children.length } : undefined;
+}
+
+export function readShelfWidgetsArray(shelf: Element): unknown[] | undefined {
+	const propNames = Object.getOwnPropertyNames(shelf).filter((name) => name.indexOf("__reactProps$") === 0);
+	if (propNames.length !== 1) return undefined;
+	const shelfProps = ownData(shelf, propNames[0]);
+	const children = shelfProps.ok ? ownData(shelfProps.value, "children") : { ok: false as const };
+	if (!children.ok) return undefined;
+	let widgetElement: unknown = children.value;
+	if (Array.isArray(children.value)) {
+		if (children.value.length !== 2) return undefined;
+		const first = ownData(children.value, "0");
+		if (!first.ok) return undefined;
+		widgetElement = first.value;
+	}
+	const elementProps = ownData(widgetElement, "props");
+	const widgets = elementProps.ok ? ownData(elementProps.value, "widgets") : { ok: false as const };
+	return widgets.ok && Array.isArray(widgets.value) ? widgets.value : undefined;
+}
+
+export function copyOwnedLines(rawLines: unknown): string[] | undefined {
+	if (!Array.isArray(rawLines)) return undefined;
+	const length = rawLines.length;
+	if (length < SETTINGS.table.minLines || length > SETTINGS.table.maxLines) return undefined;
+	const copied: string[] = [];
+	for (let index = 0; index < length; index++) {
+		const entry = ownData(rawLines, String(index));
+		if (!entry.ok || typeof entry.value !== "string") return undefined;
+		copied.push(entry.value);
+	}
+	return copied;
+}
+
+export function readWidgetLinesAt(widgets: unknown[], slot: number, total: number, widgetKey: string): string[] | undefined {
+	if (widgets.length !== total) return undefined;
+	const selected = ownData(widgets, String(slot));
+	if (!selected.ok) return undefined;
+	const keyField = ownData(selected.value, "key");
+	if (!keyField.ok || keyField.value !== widgetKey) return undefined;
+	const linesField = ownData(selected.value, "lines");
+	return linesField.ok ? copyOwnedLines(linesField.value) : undefined;
+}
+
+export function readCommandModel(item: Element): { model: BarModel; trigger: Element | null } | undefined {
+	const info = summaryInfoOfCommand(item);
+	const shelf = item.closest ? item.closest(".extension-status-shelf") : null;
+	if (!info || !shelf) return undefined;
+	const found = findShelfSlot(shelf, info.key);
+	const widgets = found ? readShelfWidgetsArray(shelf) : undefined;
+	if (!found || !widgets) return undefined;
+	const lines = readWidgetLinesAt(widgets, found.slot, found.total, info.key);
+	const model = lines ? parseDetailsTable(lines, info.label, info.key) : undefined;
+	return model ? { model, trigger: found.trigger } : undefined;
+}
+
+export function resolveItemModel(item: Element): { model: BarModel; trigger: Element | null } | undefined {
+	const raw = sourceText(item).trim();
+	if (raw.indexOf("qb1 ") === 0) {
+		const legacy = parseWire(raw);
+		return legacy ? { model: legacy, trigger: null } : undefined;
+	}
+	return readCommandModel(item);
+}
+
 /** React が描いた要素に行うのは、属性 1 つの追加と、末尾への子 1 つ（コマンドのボタンならすぐ後ろへの兄弟 1 つ）の追加だけ */
 export function renderItem(view: BarView, state: BarState, item: Element, model: BarModel): void {
 	const now = view.Date.now();
@@ -457,11 +728,11 @@ export function scan(view: BarView, state: BarState): void {
 	state.providers = seen;
 	for (let index = 0; index < items.length; index++) {
 		const item = items[index];
-		const model = parseWire(sourceText(item).trim());
-		if (model) {
+		const resolved = resolveItemModel(item);
+		if (resolved) {
 			if (!found) ensureStyle(view);
 			found = true;
-			renderItem(view, state, item, model);
+			renderItem(view, state, item, resolved.model);
 		} else if (item.hasAttribute("data-pi-quota-bar")) restoreItem(item);
 	}
 	removeStrays(view);
@@ -606,7 +877,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {
