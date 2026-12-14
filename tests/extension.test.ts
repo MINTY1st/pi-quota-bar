@@ -243,3 +243,67 @@ test("T304 書き足す前の layout を持つ画面で session_start の全送�
 	}
 	assert.equal(shownCount, expectedSteps.length);
 });
+
+test("T306 適用済みで書き換えなしの再開始でも、新しいセッションへ同じ要約と同じ内訳をそれぞれ初回送出し、旧タブと全件フッターには要約だけが残る", async () => {
+	const resetAt = Date.UTC(2026, 11, 18, 0, 0, 0);
+	const observedAt = Date.UTC(2026, 11, 14, 9, 0, 0);
+	const firstClaude = {
+		kind: "ok" as const,
+		observedAt,
+		windows: [
+			{ kind: "5h" as const, scope: undefined, remainingPercent: 95, resetsAt: resetAt, active: true },
+			{ kind: "wk" as const, scope: undefined, remainingPercent: 46, resetsAt: resetAt, active: true },
+			{ kind: "wk" as const, scope: "Fable", remainingPercent: 72, resetsAt: resetAt, active: true },
+		],
+	};
+	const updatedClaude = {
+		kind: "ok" as const,
+		observedAt,
+		windows: [
+			{ kind: "5h" as const, scope: undefined, remainingPercent: 95, resetsAt: resetAt, active: true },
+			{ kind: "wk" as const, scope: undefined, remainingPercent: 46, resetsAt: resetAt, active: true },
+			{ kind: "wk" as const, scope: "Fable", remainingPercent: 80, resetsAt: resetAt, active: true },
+		],
+	};
+	const claude = staticAdapter("claude-code", "Claude", [firstClaude, firstClaude, updatedClaude], true);
+	const gemini = staticAdapter("gemini-app", "Gemini", [okResult(60)]);
+	const { host, files, collector, clock } = harness({ piWeb: true, adapters: [claude, gemini], config: configWith({ providers: ["claude-code", "gemini-app"] }) });
+	const cachedLayout = files.read(LAYOUT)!;
+	const first = fakeSession();
+	await host.emit("session_start", first.context);
+	await settle();
+	assert.equal(files.writes.length, 1);
+	const expectedSummary = "Quota: Claude 46% · Gemini 60%";
+	assert.deepEqual(lastStatus(first), [KEY, expectedSummary]);
+	assert.ok(first.widgets.length > 0);
+	const firstWidget = first.widgets[first.widgets.length - 1]!;
+	assert.equal(firstWidget[0], "Quota details");
+	assert.equal(firstWidget[1]?.[0], expectedSummary);
+
+	const second = fakeSession();
+	await host.emit("session_start", second.context);
+	await settle();
+	assert.equal(files.writes.length, 1);
+	assert.equal(second.notices.length, 0);
+	assert.equal(second.statuses[0]?.[1], expectedSummary);
+	assert.equal(second.widgets[0]?.[0], "Quota details");
+	assert.deepEqual(second.widgets[0]?.[1], firstWidget[1]);
+
+	const statusCountBefore = second.statuses.length;
+	const widgetCountBefore = second.widgets.length;
+	await collector.refresh();
+	assert.equal(second.statuses.length, statusCountBefore);
+	assert.equal(second.widgets.length, widgetCountBefore + 1);
+	assert.ok(second.widgets[second.widgets.length - 1]?.[1]?.some((line) => line.includes("Week [Fable] | 80%")));
+
+	const dom = new FakeDom(clock.now);
+	vm.runInNewContext(cachedLayout, { self: dom.window, window: dom.window, document: dom.document });
+	const activeStatuses = new Map<string, string>();
+	for (const [statusKey, statusValue] of second.statuses) {
+		if (statusValue === undefined) activeStatuses.delete(statusKey);
+		else activeStatuses.set(statusKey, statusValue);
+	}
+	const shelf = dom.renderStatusShelf(activeStatuses, { withFooter: true });
+	assert.equal(shelf.querySelector(".extension-status-command")?.textContent, expectedSummary);
+	assert.equal(shelf.querySelector("pre.extension-footer")?.textContent, expectedSummary);
+});

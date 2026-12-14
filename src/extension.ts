@@ -10,6 +10,7 @@ import type { StatusLineResult } from "./providers/claude-code.ts";
 import { syncPiWeb } from "./pi-web/auto.ts";
 import type { SyncResult } from "./pi-web/auto.ts";
 import { locatePiWeb, notFoundLines, patchPiWeb } from "./pi-web/sync.ts";
+import { buildDetailsTable, detailsWidgetKey } from "./view/details.ts";
 import { renderReport, summaryLine } from "./view/summary.ts";
 
 export interface ExtensionOptions {
@@ -43,6 +44,8 @@ interface Session {
 	mode: "web" | "summary" | "none";
 	context: HostContext | undefined;
 	lastStatus: string | undefined | null;
+	lastWidget: string | undefined | null;
+	widgetKey: string | undefined;
 	unsubscribe: (() => void) | undefined;
 	turnTimer: unknown;
 	webFailure: string | undefined;
@@ -57,23 +60,57 @@ function hostAccessOf(context: HostContext): HostAccess {
 	};
 }
 
-function statusText(session: Session): string | undefined {
-	if (session.mode === "none") return undefined;
+function renderWidget(session: Session, context: HostContext, now: number): void {
+	if (session.mode !== "web") return;
 	const { config, options } = session;
-	return summaryLine(options.collector().snapshot(), config, options.names, options.now());
+	let details: ReturnType<typeof buildDetailsTable>;
+	try {
+		details = buildDetailsTable(options.collector().snapshot(), config, options.names, now);
+	} catch {
+		details = undefined;
+	}
+	if (details === undefined) {
+		if (session.widgetKey === undefined) return;
+		const previousKey = session.widgetKey;
+		session.widgetKey = undefined;
+		session.lastWidget = undefined;
+		try {
+			context.ui.setWidget?.(previousKey, undefined);
+		} catch {
+			// ウィジェットが使えない画面でも要約は維持する
+		}
+		return;
+	}
+	const joined = details.lines.join("\n");
+	if (joined === session.lastWidget) return;
+	session.lastWidget = joined;
+	session.widgetKey = details.key;
+	try {
+		context.ui.setWidget?.(details.key, details.lines);
+	} catch {
+		// ウィジェット障害で collector や要約を止めない
+	}
 }
 
 function render(session: Session): void {
-	const text = statusText(session);
-	if (session.context === undefined || text === session.lastStatus) return;
-	session.lastStatus = text;
-	session.context.ui.setStatus(STATUS_KEY, text);
+	const context = session.context;
+	if (context === undefined) return;
+	const { config, options } = session;
+	const now = options.now();
+	const text = session.mode === "none" ? undefined : summaryLine(options.collector().snapshot(), config, options.names, now);
+	if (text !== session.lastStatus) {
+		session.lastStatus = text;
+		context.ui.setStatus(STATUS_KEY, text);
+	}
+	renderWidget(session, context, now);
 }
 
 function onSessionStart(session: Session, context: HostContext): void {
 	if (!context.hasUI) return;
 	session.context = context;
 	session.lastStatus = null;
+	session.lastWidget = null;
+	session.widgetKey = undefined;
 	const notify = (message: string, type: "info" | "warning") => context.ui.notify(message, type);
 	const result: SyncResult = syncPiWeb({ files: session.options.files, piWebDirectory: session.options.piWebDirectory, config: session.config, notify, warned: session.warned });
 	session.webFailure = result === "failed" ? "Pi Web: could not add the ring script; the status line shows a summary instead (try /quota web apply)" : undefined;
@@ -101,12 +138,21 @@ function onShutdown(session: Session, context: HostContext): void {
 	session.unsubscribe?.();
 	session.unsubscribe = undefined;
 	session.options.timers.clearTimeout(session.turnTimer);
+	const previousKey = session.widgetKey ?? (session.mode === "web" ? detailsWidgetKey(session.config.locale) : undefined);
+	session.widgetKey = undefined;
+	session.context = undefined;
 	try {
 		context.ui.setStatus(STATUS_KEY, undefined);
 	} catch {
 		// 閉じる途中で画面がもう無いことがある
 	}
-	session.context = undefined;
+	if (previousKey !== undefined) {
+		try {
+			context.ui.setWidget?.(previousKey, undefined);
+		} catch {
+			// 片方の消去が失敗してももう片方は完了させる
+		}
+	}
 }
 
 function statusLineNote(session: Session): string[] {
@@ -161,7 +207,7 @@ export function createExtension(options: ExtensionOptions): (host: QuotaHost) =>
 			return;
 		}
 		const statusLine = prepareStatusLine(options.environment, { config, execPath: options.execPath, sinkPath: options.sinkPath });
-		const session: Session = { options, config, problems, statusLine, mode: "none", context: undefined, lastStatus: null, unsubscribe: undefined, turnTimer: undefined, webFailure: undefined, warned: new Set() };
+		const session: Session = { options, config, problems, statusLine, mode: "none", context: undefined, lastStatus: null, lastWidget: null, widgetKey: undefined, unsubscribe: undefined, turnTimer: undefined, webFailure: undefined, warned: new Set() };
 		host.on("session_start", (_event, context) => onSessionStart(session, context));
 		host.on("turn_end", (_event, context) => onTurnEnd(session, context));
 		host.on("session_shutdown", (_event, context) => onShutdown(session, context));
