@@ -604,9 +604,13 @@ export function restoreItem(item: Element): void {
 
 export function ownData(target: unknown, name: string): { ok: true; value: unknown } | { ok: false } {
 	if ((typeof target !== "object" && typeof target !== "function") || target === null) return { ok: false };
-	const descriptor = Object.getOwnPropertyDescriptor(target, name);
-	if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value")) return { ok: false };
-	return { ok: true, value: descriptor.value };
+	try {
+		const descriptor = Object.getOwnPropertyDescriptor(target, name);
+		if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, "value")) return { ok: false };
+		return { ok: true, value: descriptor.value };
+	} catch {
+		return { ok: false };
+	}
 }
 
 export function summaryInfoOfCommand(item: Element): { label: string; key: string } | undefined {
@@ -687,15 +691,19 @@ export function readWidgetLinesAt(widgets: unknown[], slot: number, total: numbe
 }
 
 export function readCommandModel(item: Element): { model: BarModel | undefined; trigger: Element | null } {
-	const info = summaryInfoOfCommand(item);
-	const shelf = item.closest ? item.closest(".extension-status-shelf") : null;
-	if (!info || !shelf) return { model: undefined, trigger: null };
-	const found = findShelfSlot(shelf, info.key);
-	if (!found) return { model: undefined, trigger: null };
-	const widgets = readShelfWidgetsArray(shelf);
-	const lines = widgets ? readWidgetLinesAt(widgets, found.slot, found.total, info.key) : undefined;
-	const model = lines ? parseDetailsTable(lines, info.label, info.key) : undefined;
-	return { model, trigger: found.trigger };
+	try {
+		const info = summaryInfoOfCommand(item);
+		const shelf = item.closest ? item.closest(".extension-status-shelf") : null;
+		if (!info || !shelf) return { model: undefined, trigger: null };
+		const found = findShelfSlot(shelf, info.key);
+		if (!found) return { model: undefined, trigger: null };
+		const widgets = readShelfWidgetsArray(shelf);
+		const lines = widgets ? readWidgetLinesAt(widgets, found.slot, found.total, info.key) : undefined;
+		const model = lines ? parseDetailsTable(lines, info.label, info.key) : undefined;
+		return { model, trigger: found.trigger };
+	} catch {
+		return { model: undefined, trigger: null };
+	}
 }
 
 export function resolveItemModel(item: Element): { model: BarModel | undefined; trigger: Element | null } {

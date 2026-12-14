@@ -7,7 +7,7 @@ import type { ProviderState, QuotaWindow, Snapshot } from "../src/core/model.ts"
 import { displayNames } from "../src/providers/registry.ts";
 import { FakeDom } from "./support/fake-dom.ts";
 import type { PiWebVersion } from "./support/fake-dom.ts";
-import { configWith } from "./support/fixtures.ts";
+import { configWith, decoyToken } from "./support/fixtures.ts";
 
 const NAMES = displayNames();
 const NOW_AT = Date.UTC(2026, 11, 14, 9, 3, 0);
@@ -210,4 +210,128 @@ test("T319 同じ会社が異なる棚にあっても起点の枠だけを表示
 	dom.advance(60);
 	assert.equal(popover(), null);
 	assert.equal(firstRing.getAttribute("aria-expanded"), "false");
+});
+
+test("T318 棚の props が欠落・複数・未知形・アクセサー・件数不一致・別キーの場合、別経路を探索せず、例外やおとり値を記録せずに要約へ戻る", () => {
+	const decoy = decoyToken();
+	const details = buildDetailsTable(SAMPLE_SNAPSHOT, configWith(), NAMES, NOW_AT)!;
+	const brokenMutations: Array<(shelf: Record<string, unknown>, propsKey: string, validProps: unknown) => void> = [
+		(shelf, propsKey) => {
+			delete shelf[propsKey];
+		},
+		(shelf, propsKey, validProps) => {
+			shelf[propsKey] = validProps;
+			shelf.__reactProps$second = validProps;
+		},
+		(shelf, propsKey) => {
+			shelf[propsKey] = { children: [] };
+		},
+		(shelf, propsKey, validProps) => {
+			const children = (validProps as { children: unknown[] }).children;
+			shelf[propsKey] = { children: [children[0], children[1], null] };
+		},
+		(shelf, propsKey) => {
+			shelf[propsKey] = { children: { withoutProps: decoy } };
+		},
+		(shelf, propsKey) => {
+			Object.defineProperty(shelf, propsKey, {
+				get() {
+					throw new Error(`accessor ${decoy}`);
+				},
+				configurable: true,
+			});
+		},
+		(shelf, propsKey) => {
+			const inherited = Object.create(Object.getPrototypeOf(shelf));
+			inherited[propsKey] = shelf[propsKey];
+			delete shelf[propsKey];
+			Object.setPrototypeOf(shelf, inherited);
+		},
+		(shelf, propsKey) => {
+			shelf[propsKey] = {
+				children: [
+					{
+						props: {
+							widgets: [
+								{
+									key: details.key,
+									get lines(): string[] {
+										throw new Error(`lines accessor ${decoy}`);
+									},
+								},
+							],
+						},
+					},
+					null,
+				],
+			};
+		},
+		(shelf, propsKey) => {
+			shelf[propsKey] = {
+				children: [{ props: { widgets: [{ key: details.key, lines: details.lines }, { key: "extra", lines: ["a"] }] } }, null],
+			};
+		},
+		(shelf, propsKey) => {
+			shelf[propsKey] = {
+				children: [
+					{
+						props: {
+							widgets: [
+								{
+									key: "Wrong key",
+									get lines(): string[] {
+										throw new Error(`wrong key lines read ${decoy}`);
+									},
+								},
+							],
+						},
+					},
+					null,
+				],
+			};
+		},
+		(shelf, propsKey) => {
+			shelf[propsKey] = new Proxy(
+				{},
+				{
+					getOwnPropertyDescriptor() {
+						throw new Error(`proxy trap ${decoy}`);
+					},
+				},
+			);
+		},
+	];
+
+	for (const applyBroken of brokenMutations) {
+		const dom = new FakeDom(NOW_AT);
+		const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+		vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+		controller.setStatus("command:/quota", details.summary);
+		controller.setWidget(details.key, details.lines);
+		dom.advance(60);
+
+		const ring = controller.shelf.querySelector('.pi-quota-bar [data-qb-provider="claude-code"]')!;
+		dom.dispatch("click", ring);
+		assert.ok(dom.document.querySelector("#pi-quota-bar-popover"));
+
+		const shelfRecord = controller.shelf as unknown as Record<string, unknown>;
+		Object.defineProperty(shelfRecord, "__reactFiber$trap", {
+			get() {
+				throw new Error(`fiber explored ${decoy}`);
+			},
+			configurable: true,
+		});
+		const validProps = shelfRecord[controller.propsKey];
+		applyBroken(shelfRecord, controller.propsKey, validProps);
+		dom.mutate();
+		dom.advance(60);
+
+		const quotaButton = controller.shelf.querySelector(".extension-status-command")!;
+		assert.equal(quotaButton.hasAttribute("data-pi-quota-bar"), false);
+		assert.equal(quotaButton.textContent, details.summary);
+		assert.equal(controller.shelf.querySelector(".pi-quota-bar"), null);
+		assert.equal(dom.document.querySelector("#pi-quota-bar-popover"), null);
+		assert.deepEqual(dom.warnings, []);
+		assert.ok(!JSON.stringify(dom.warnings).includes(decoy));
+	}
 });
