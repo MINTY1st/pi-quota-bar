@@ -409,3 +409,96 @@ test("T313 要約と表の不一致、不正な日時・列・会社・文字、
 		assert.ok(!dom.htmlLog.some((html) => /<img|<script|onerror/i.test(html)));
 	}
 });
+
+function attachForbiddenBrowserApis(dom: FakeDom, tripped: string[]): void {
+	const trap = (name: string) => ({
+		get() {
+			tripped.push(name);
+			throw new Error(`forbidden access: ${name}`);
+		},
+		configurable: true,
+	});
+	for (const api of ["location", "localStorage", "sessionStorage", "fetch", "XMLHttpRequest"]) {
+		Object.defineProperty(dom.window, api, trap(`window.${api}`));
+	}
+	Object.defineProperty(dom.document, "cookie", trap("document.cookie"));
+}
+
+function attachShelfSentinels(shelf: Record<string, unknown>, propsKey: string, ownSlot: number, tripped: string[]): void {
+	const trap = (label: string) => ({
+		get() {
+			tripped.push(label);
+			throw new Error(`sentinel tripped: ${label}`);
+		},
+		configurable: true,
+	});
+	Object.defineProperty(shelf, "__reactFiber$99aa", trap("shelf.__reactFiber$"));
+	Object.defineProperty(shelf, "__reactContainer$99aa", trap("shelf.__reactContainer$"));
+	Object.defineProperty(shelf, "unrelatedField", trap("shelf.unrelatedField"));
+	const shelfProps = shelf[propsKey] as { className?: unknown; children: unknown[] };
+	Object.defineProperty(shelfProps, "className", trap("shelfProps.className"));
+	const children = shelfProps.children;
+	Object.defineProperty(children, "1", trap("children[1] (footer)"));
+	const widgetChild = children[0] as { props: { widgets: Array<Record<string, unknown>>; children?: unknown } };
+	Object.defineProperty(widgetChild.props, "children", trap("widgetChild.props.children"));
+	const widgets = widgetChild.props.widgets;
+	Object.defineProperty(widgets, "find", {
+		value: () => {
+			tripped.push("widgets.find");
+			throw new Error("widgets.find is forbidden");
+		},
+	});
+	for (let index = 0; index < widgets.length; index++) {
+		if (index !== ownSlot) Object.defineProperty(widgets, String(index), trap(`widgets[${index}]`));
+	}
+	const ownRecord = widgets[ownSlot]!;
+	Object.defineProperty(ownRecord, "placement", trap("ownRecord.placement"));
+	Object.freeze(ownRecord.lines);
+	Object.freeze(ownRecord);
+	Object.freeze(widgetChild.props);
+	Object.freeze(widgetChild);
+	Object.freeze(shelfProps);
+}
+
+test("T317 同じ棚の自分の位置だけを参照し、前後に空のウィジェットがあっても他者のデータ、フッター、Fiber、URL、ブラウザストレージに触れず、通信も自動クリックも行わない", () => {
+	const dom = new FakeDom(NOW_AT);
+	const tripped: string[] = [];
+	attachForbiddenBrowserApis(dom, tripped);
+
+	const otherShelf = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	otherShelf.setStatus("command:/quota", "Quota: Claude 46%");
+	Object.defineProperty(otherShelf.shelf, otherShelf.propsKey, {
+		get() {
+			tripped.push("otherShelf.__reactProps$");
+			throw new Error("other shelf without matching trigger must not be read");
+		},
+		configurable: true,
+	});
+
+	const targetShelf = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	const details = buildDetailsTable(SAMPLE_SNAPSHOT, configWith(), NAMES, NOW_AT)!;
+	targetShelf.setStatus("git", "git: main");
+	targetShelf.setStatus("command:/quota", details.summary);
+	targetShelf.setWidget("EmptyBefore", []);
+	targetShelf.setWidget("timeline", ["step 1", "step 2"]);
+	targetShelf.setWidget(details.key, details.lines);
+	targetShelf.setWidget("EmptyAfter", []);
+	targetShelf.setWidget("reports", ["report 1", "report 2", "report 3", "report 4"]);
+
+	for (const trigger of targetShelf.shelf.querySelectorAll(".extension-widget-trigger")) {
+		(trigger as unknown as { click?: () => void }).click = () => {
+			tripped.push("trigger.click");
+			throw new Error("automatic trigger click is forbidden");
+		};
+	}
+	attachShelfSentinels(targetShelf.shelf as unknown as Record<string, unknown>, targetShelf.propsKey, 2, tripped);
+
+	vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+	dom.advance(60);
+
+	assert.deepEqual(tripped, []);
+	assert.deepEqual(dom.warnings, []);
+	assert.equal(otherShelf.shelf.querySelectorAll(".pi-quota-bar").length, 0);
+	assert.equal(targetShelf.shelf.querySelectorAll(".pi-quota-bar [data-qb-provider]").length, 4);
+	assert.equal(targetShelf.shelf.querySelector(".extension-widget-content")?.textContent, "step 1\nstep 2");
+});
