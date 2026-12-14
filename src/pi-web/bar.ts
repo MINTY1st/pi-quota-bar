@@ -547,6 +547,7 @@ export interface BarState {
 	closeTimer: unknown;
 	scanTimer: unknown;
 	popoverHtml: string;
+	triggerObserver?: MutationObserver;
 }
 
 export function styleText(): string {
@@ -679,25 +680,31 @@ export function readWidgetLinesAt(widgets: unknown[], slot: number, total: numbe
 	return linesField.ok ? copyOwnedLines(linesField.value) : undefined;
 }
 
-export function readCommandModel(item: Element): { model: BarModel; trigger: Element | null } | undefined {
+export function readCommandModel(item: Element): { model: BarModel | undefined; trigger: Element | null } {
 	const info = summaryInfoOfCommand(item);
 	const shelf = item.closest ? item.closest(".extension-status-shelf") : null;
-	if (!info || !shelf) return undefined;
+	if (!info || !shelf) return { model: undefined, trigger: null };
 	const found = findShelfSlot(shelf, info.key);
-	const widgets = found ? readShelfWidgetsArray(shelf) : undefined;
-	if (!found || !widgets) return undefined;
-	const lines = readWidgetLinesAt(widgets, found.slot, found.total, info.key);
+	if (!found) return { model: undefined, trigger: null };
+	const widgets = readShelfWidgetsArray(shelf);
+	const lines = widgets ? readWidgetLinesAt(widgets, found.slot, found.total, info.key) : undefined;
 	const model = lines ? parseDetailsTable(lines, info.label, info.key) : undefined;
-	return model ? { model, trigger: found.trigger } : undefined;
+	return { model, trigger: found.trigger };
 }
 
-export function resolveItemModel(item: Element): { model: BarModel; trigger: Element | null } | undefined {
+export function resolveItemModel(item: Element): { model: BarModel | undefined; trigger: Element | null } {
 	const raw = sourceText(item).trim();
-	if (raw.indexOf("qb1 ") === 0) {
-		const legacy = parseWire(raw);
-		return legacy ? { model: legacy, trigger: null } : undefined;
-	}
+	if (raw.indexOf("qb1 ") === 0) return { model: parseWire(raw), trigger: null };
 	return readCommandModel(item);
+}
+
+export function watchTriggers(state: BarState, triggers: readonly Element[]): void {
+	const observer = state.triggerObserver;
+	if (!observer) return;
+	observer.disconnect();
+	for (let index = 0; index < triggers.length; index++) {
+		observer.observe(triggers[index], { attributes: true, attributeFilter: ["class"] });
+	}
 }
 
 /** React が描いた要素に行うのは、属性 1 つの追加と、末尾への子 1 つ（コマンドのボタンならすぐ後ろへの兄弟 1 つ）の追加だけ */
@@ -724,17 +731,20 @@ export function renderItem(view: BarView, state: BarState, item: Element, model:
 export function scan(view: BarView, state: BarState): void {
 	const items = view.document.querySelectorAll(".extension-status-item");
 	const seen: Record<string, { provider: BarProvider; model: BarModel }> = {};
+	const triggers: Element[] = [];
 	let found = false;
 	state.providers = seen;
 	for (let index = 0; index < items.length; index++) {
 		const item = items[index];
 		const resolved = resolveItemModel(item);
-		if (resolved) {
+		if (resolved.trigger && triggers.indexOf(resolved.trigger) < 0) triggers.push(resolved.trigger);
+		if (resolved.model) {
 			if (!found) ensureStyle(view);
 			found = true;
 			renderItem(view, state, item, resolved.model);
 		} else if (item.hasAttribute("data-pi-quota-bar")) restoreItem(item);
 	}
+	watchTriggers(state, triggers);
 	removeStrays(view);
 	if (state.openId !== "" && !state.providers[state.openId]) closePopover(view, state);
 	else if (state.openId !== "") renderPopover(view, state);
@@ -864,9 +874,11 @@ export function installBar(view: BarView): BarState {
 		}
 	};
 	const doc = view.document;
-	new view.MutationObserver(() => {
+	const schedule = (): void => {
 		if (!state.scanTimer) state.scanTimer = view.setTimeout(tick, SETTINGS.scanDelayMs);
-	}).observe(doc.body, { childList: true, subtree: true, characterData: true });
+	};
+	state.triggerObserver = new view.MutationObserver(schedule);
+	new view.MutationObserver(schedule).observe(doc.body, { childList: true, subtree: true, characterData: true });
 	doc.addEventListener("mouseover", (event) => onEnter(view, state, event));
 	doc.addEventListener("focusin", (event) => onEnter(view, state, event));
 	doc.addEventListener("mouseout", (event) => onLeave(view, state, event));
@@ -877,7 +889,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {

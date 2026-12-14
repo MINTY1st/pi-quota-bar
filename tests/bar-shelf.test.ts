@@ -100,3 +100,60 @@ test("T311 0.20.0 の単一の子と 0.22.0・0.22.1 の配列の子で、フッ
 		}
 	}
 });
+
+test("T312 要約不変で週枠や時刻だけが連続して変わると、内訳の更新表示の解除後の再走査で最後の値が固定中のポップオーバーにも反映され、同一内容では書き直さない", () => {
+	const dom = new FakeDom(NOW_AT);
+	const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+	const makeClaudeDetails = (fablePercent: number, fetchedAt: number) =>
+		buildDetailsTable(
+			{
+				v: 1,
+				providers: {
+					"claude-code": makeState({
+						fetchedAt,
+						windows: [makeWindow("5h", undefined, 95, FIVE_HOUR_RESET), makeWindow("wk", undefined, 46, WEEK_RESET), makeWindow("wk", "Fable", fablePercent, WEEK_RESET)],
+					}),
+				},
+			},
+			configWith({ providers: ["claude-code"] }),
+			NAMES,
+			NOW_AT,
+		)!;
+
+	const initial = makeClaudeDetails(72, FETCHED_AT);
+	controller.setStatus("command:/quota", initial.summary);
+	controller.setWidget(initial.key, initial.lines);
+	dom.advance(60);
+
+	const claudeRing = () => controller.shelf.querySelector('.pi-quota-bar [data-qb-provider="claude-code"]')!;
+	dom.dispatch("click", claudeRing());
+	const popover = () => dom.document.querySelector("#pi-quota-bar-popover")!;
+	assert.equal(claudeRing().getAttribute("aria-expanded"), "true");
+	assert.match(popover().textContent, /3m ago[\s\S]*Fable Week72%/);
+
+	const firstUpdate = makeClaudeDetails(73, FETCHED_AT + 60_000);
+	assert.equal(firstUpdate.summary, initial.summary);
+	controller.setWidget(firstUpdate.key, firstUpdate.lines);
+	const trigger = controller.shelf.querySelector(".extension-widget-trigger")!;
+	assert.equal(trigger.classList.contains("is-updating"), true);
+	dom.advance(60);
+	assert.match(popover().textContent, /Fable Week73%/);
+
+	const secondUpdate = makeClaudeDetails(74, NOW_AT);
+	assert.equal(secondUpdate.summary, initial.summary);
+	controller.setWidget(secondUpdate.key, secondUpdate.lines);
+	assert.equal(trigger.classList.contains("is-updating"), true);
+	dom.advance(1100);
+	assert.equal(trigger.classList.contains("is-updating"), false);
+	dom.advance(60);
+	assert.match(popover().textContent, /just now[\s\S]*Fable Week74%/);
+
+	const bar = controller.shelf.querySelector(".pi-quota-bar")!;
+	const barWritesBefore = bar.innerHTMLWrites;
+	const popoverWritesBefore = popover().innerHTMLWrites;
+	dom.mutateAttribute(trigger, "class");
+	dom.advance(60);
+	assert.equal(bar.innerHTMLWrites, barWritesBefore);
+	assert.equal(popover().innerHTMLWrites, popoverWritesBefore);
+});
