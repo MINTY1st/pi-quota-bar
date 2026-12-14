@@ -60,8 +60,56 @@ const MESSAGES = {
 	},
 };
 
+const TABLE = {
+	providers: [
+		["claude-code", "Claude"],
+		["gemini-app", "Gemini"],
+		["antigravity", "Antigravity"],
+		["openai-codex", "OpenAI"],
+	] as Array<[string, string]>,
+	minLines: 4,
+	maxLines: 39,
+	maxLineLength: 256,
+	maxProviders: 4,
+	minStaleSec: 60,
+	maxStaleSec: 86400,
+	en: {
+		key: "Quota details",
+		summaryPrefix: "Quota: ",
+		ringPrefix: "Ring: ",
+		rings: { lowest: "lowest remaining", first: "first limit" } as Record<string, string>,
+		fadePrefix: "Fade after ",
+		fadeSuffix: " seconds",
+		columns: "Limit [group] | Left | Reset (UTC)",
+		checkedPrefix: "Checked ",
+		checkedSuffix: " UTC",
+		notChecked: "Not checked",
+		pending: "Pending",
+		failedPrefix: "Could not refresh (",
+		failedSuffix: ")",
+		kinds: { "5h": "5h", d: "Day", wk: "Week", mo: "Month", x: "Other" } as Record<string, string>,
+	},
+	ja: {
+		key: "残量の内訳",
+		summaryPrefix: "残量: ",
+		ringPrefix: "リング: ",
+		rings: { lowest: "最小残量", first: "先頭の枠" } as Record<string, string>,
+		fadePrefix: "薄くなるまで ",
+		fadeSuffix: "秒",
+		columns: "枠 [グループ] | 残量 | リセット (UTC)",
+		checkedPrefix: "取得 ",
+		checkedSuffix: " UTC",
+		notChecked: "未取得",
+		pending: "取得待ち",
+		failedPrefix: "更新失敗 (",
+		failedSuffix: ")",
+		kinds: { "5h": "5時間", d: "日", wk: "週", mo: "月", x: "その他" } as Record<string, string>,
+	},
+};
+
 export const SETTINGS = {
 	messages: MESSAGES,
+	table: TABLE,
 	maxLength: 2000,
 	maxItems: 8,
 	/**
@@ -114,6 +162,22 @@ export const SETTINGS = {
 		"#pi-quota-bar-popover .qb-pop-note { margin-top: 6px }",
 	],
 };
+
+export function tableOf(lang: string): typeof TABLE.en {
+	return lang === "ja" ? SETTINGS.table.ja : SETTINGS.table.en;
+}
+
+export function padTwo(value: number): string {
+	return value < 10 ? `0${value}` : String(value);
+}
+
+export function formatUtcSec(epochSec: number): string | undefined {
+	if (typeof epochSec !== "number" || !Number.isInteger(epochSec) || epochSec <= 0 || epochSec > 253402300799) return undefined;
+	const date = new Date(epochSec * 1000);
+	const dayPart = `${String(date.getUTCFullYear()).padStart(4, "0")}-${padTwo(date.getUTCMonth() + 1)}-${padTwo(date.getUTCDate())}`;
+	const timePart = `${padTwo(date.getUTCHours())}:${padTwo(date.getUTCMinutes())}:${padTwo(date.getUTCSeconds())}`;
+	return `${dayPart} ${timePart}`;
+}
 
 export function messagesOf(lang: string): typeof MESSAGES.en {
 	return lang === "ja" ? SETTINGS.messages.ja : SETTINGS.messages.en;
@@ -542,7 +606,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {
