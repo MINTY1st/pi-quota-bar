@@ -11,7 +11,6 @@ import { syncPiWeb } from "./pi-web/auto.ts";
 import type { SyncResult } from "./pi-web/auto.ts";
 import { locatePiWeb, notFoundLines, patchPiWeb } from "./pi-web/sync.ts";
 import { renderReport, summaryLine } from "./view/summary.ts";
-import { buildWire } from "./view/wire.ts";
 
 export interface ExtensionOptions {
 	files: FileAccess;
@@ -41,7 +40,7 @@ interface Session {
 	config: QuotaConfig;
 	problems: string[];
 	statusLine: StatusLineResult;
-	mode: "wire" | "summary" | "none";
+	mode: "web" | "summary" | "none";
 	context: HostContext | undefined;
 	lastStatus: string | undefined | null;
 	unsubscribe: (() => void) | undefined;
@@ -59,10 +58,9 @@ function hostAccessOf(context: HostContext): HostAccess {
 }
 
 function statusText(session: Session): string | undefined {
+	if (session.mode === "none") return undefined;
 	const { config, options } = session;
-	const snapshot = options.collector().snapshot();
-	if (session.mode === "wire") return buildWire(snapshot, config, options.names);
-	return session.mode === "summary" ? summaryLine(snapshot, config, options.names, options.now()) : undefined;
+	return summaryLine(options.collector().snapshot(), config, options.names, options.now());
 }
 
 function render(session: Session): void {
@@ -75,10 +73,11 @@ function render(session: Session): void {
 function onSessionStart(session: Session, context: HostContext): void {
 	if (!context.hasUI) return;
 	session.context = context;
+	session.lastStatus = null;
 	const notify = (message: string, type: "info" | "warning") => context.ui.notify(message, type);
 	const result: SyncResult = syncPiWeb({ files: session.options.files, piWebDirectory: session.options.piWebDirectory, config: session.config, notify, warned: session.warned });
 	session.webFailure = result === "failed" ? "Pi Web: could not add the ring script; the status line shows a summary instead (try /quota web apply)" : undefined;
-	session.mode = result === "ready" ? "wire" : session.config.statusText ? "summary" : "none";
+	session.mode = result === "ready" ? "web" : session.config.statusText ? "summary" : "none";
 	const collector = session.options.collector();
 	collector.setHost(hostAccessOf(context));
 	session.unsubscribe?.();

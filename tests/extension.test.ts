@@ -41,7 +41,7 @@ test("T208 hasUI が偽の session_start では、ステータスも Pi Web へ�
 	assert.deepEqual(files.writes, []);
 });
 
-test("T209 Pi Web の中で適用が ready のとき、ステータスにワイヤ文字列を出す", async () => {
+test("T209 Pi Web の中で適用が ready のとき、ステータスに短い要約を出す", async () => {
 	const { host, files } = harness({ piWeb: true });
 	const session = fakeSession();
 	await host.emit("session_start", session.context);
@@ -49,7 +49,7 @@ test("T209 Pi Web の中で適用が ready のとき、ステータスにワイ�
 	assert.ok(files.stored.get(LAYOUT)!.includes(MARKER_START));
 	const [key, text] = lastStatus(session)!;
 	assert.equal(key, KEY);
-	assert.match(text!, /^qb1 lang=en ring=lowest stale=1800 \| claude-code n=Claude s=ok t=\d+ 5h=46@\d+ \| gemini-app n=Gemini s=ok .* \| antigravity /);
+	assert.equal(text, "Quota: Claude 46% · Gemini 60% · Antigravity 23%");
 });
 
 test("T281 ステータスのキーは command:/quota（Pi Web が /quota を送るボタンにし、カスタムフッターの下でも消さない）", async () => {
@@ -85,7 +85,7 @@ test("T211 Pi Web の中で適用が failed か disabled のとき、要約の 1
 	assert.ok(second.notices.some(([, type]) => type === "warning"));
 });
 
-test("T212 statusText が偽で、ワイヤ文字列も出せないとき、ステータスを出さない", async () => {
+test("T212 statusText が偽で、Pi Web のリング表示元も不要なとき、ステータスを出さない", async () => {
 	const { host } = harness({ config: configWith({ statusText: false }) });
 	const session = fakeSession();
 	await host.emit("session_start", session.context);
