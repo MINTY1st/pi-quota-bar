@@ -368,9 +368,11 @@ export function parseTableWindowLine(line: string, words: typeof TABLE.en): BarW
 
 export function summaryTokenConsistent(value: string, provider: BarProvider): boolean {
 	if (!/^(?:(?:0|[1-9][0-9]?|100)%|!|–)$/.test(value)) return false;
-	if (value === "!") return provider.status === "error";
-	if (value === "–") return provider.status !== "error" && !provider.windows.some((window) => window.percent !== null && window.resetSec === null);
-	return provider.windows.some((window) => window.percent !== null);
+	const hasUnexpirablePercent = provider.windows.some((window) => window.percent !== null && window.resetSec === null);
+	if (value === "!") return provider.status === "error" && !hasUnexpirablePercent;
+	if (value === "–") return provider.status !== "error" && !hasUnexpirablePercent;
+	const shown = Number(value.slice(0, -1));
+	return provider.windows.some((window) => window.percent === shown);
 }
 
 export function summaryMatchesProviders(summary: string, providers: readonly BarProvider[], words: typeof TABLE.en): boolean {
@@ -738,25 +740,29 @@ export function entryForBar(state: BarState, bar: Element | null, id: string): {
 
 /** React が描いた要素に行うのは、属性 1 つの追加と、末尾への子 1 つ（コマンドのボタンならすぐ後ろへの兄弟 1 つ）の追加だけ */
 export function renderItem(view: BarView, state: BarState, item: Element, model: BarModel): void {
-	const now = view.Date.now();
-	if (item.getAttribute("data-pi-quota-bar") !== "1") item.setAttribute("data-pi-quota-bar", "1");
-	let bar = ownBar(item) as (Element & { qbHtml?: string }) | null;
-	if (!bar) {
-		bar = view.document.createElement("span");
-		bar.className = "pi-quota-bar";
-		if (isCommandItem(item)) {
-			bar.setAttribute("data-qb-beside", "1");
-			item.after(bar);
-		} else item.appendChild(bar);
+	try {
+		const html = barHtml(model, view.Date.now());
+		let bar = ownBar(item) as (Element & { qbHtml?: string }) | null;
+		if (!bar) {
+			bar = view.document.createElement("span");
+			bar.className = "pi-quota-bar";
+			bar.innerHTML = html;
+			bar.qbHtml = html;
+			if (isCommandItem(item)) {
+				bar.setAttribute("data-qb-beside", "1");
+				item.after(bar);
+			} else item.appendChild(bar);
+		} else if (bar.qbHtml !== html || bar.innerHTML === "") {
+			bar.innerHTML = html;
+			bar.qbHtml = html;
+		}
+		if (item.getAttribute("data-pi-quota-bar") !== "1") item.setAttribute("data-pi-quota-bar", "1");
+		const providers: Record<string, { provider: BarProvider; model: BarModel }> = {};
+		for (const provider of model.providers) providers[provider.id] = { provider, model };
+		state.bars.push({ bar, providers });
+	} catch {
+		restoreItem(item);
 	}
-	const html = barHtml(model, now);
-	if (bar.qbHtml !== html || bar.innerHTML === "") {
-		bar.innerHTML = html;
-		bar.qbHtml = html;
-	}
-	const providers: Record<string, { provider: BarProvider; model: BarModel }> = {};
-	for (const provider of model.providers) providers[provider.id] = { provider, model };
-	state.bars.push({ bar, providers });
 }
 
 export function scan(view: BarView, state: BarState): void {

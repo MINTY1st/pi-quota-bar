@@ -3,6 +3,7 @@ import type { Collector } from "./core/collector.ts";
 import type { QuotaConfig } from "./core/config.ts";
 import type { FileAccess } from "./core/files.ts";
 import type { HostContext, QuotaHost } from "./core/host.ts";
+import type { Snapshot } from "./core/model.ts";
 import { redact } from "./core/safety.ts";
 import type { HostAccess } from "./providers/adapter.ts";
 import { prepareStatusLine, statusLineCommand } from "./providers/claude-code.ts";
@@ -60,12 +61,12 @@ function hostAccessOf(context: HostContext): HostAccess {
 	};
 }
 
-function renderWidget(session: Session, context: HostContext, now: number): void {
+function renderWidget(session: Session, context: HostContext, snapshot: Snapshot, now: number): void {
 	if (session.mode !== "web") return;
 	const { config, options } = session;
 	let details: ReturnType<typeof buildDetailsTable>;
 	try {
-		details = buildDetailsTable(options.collector().snapshot(), config, options.names, now);
+		details = buildDetailsTable(snapshot, config, options.names, now);
 	} catch {
 		details = undefined;
 	}
@@ -97,12 +98,13 @@ function render(session: Session): void {
 	if (context === undefined) return;
 	const { config, options } = session;
 	const now = options.now();
-	const text = session.mode === "none" ? undefined : summaryLine(options.collector().snapshot(), config, options.names, now);
+	const snapshot = options.collector().snapshot();
+	const text = session.mode === "none" ? undefined : summaryLine(snapshot, config, options.names, now);
 	if (text !== session.lastStatus) {
 		session.lastStatus = text;
 		context.ui.setStatus(STATUS_KEY, text);
 	}
-	renderWidget(session, context, now);
+	renderWidget(session, context, snapshot, now);
 }
 
 function onSessionStart(session: Session, context: HostContext): void {

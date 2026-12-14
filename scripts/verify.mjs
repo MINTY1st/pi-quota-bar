@@ -431,6 +431,22 @@ function checkArrivalOrders(context, FakeDom, diskChunk, summary, lines) {
 	}
 }
 
+function checkConsecutiveWidgetPulses(context, FakeDom, diskChunk, summary, lines) {
+	const tab = createShelfTab(FakeDom, diskChunk);
+	tab.controller.setStatus("command:/quota", summary);
+	tab.controller.setWidget("Quota details", lines);
+	tab.dom.advance(60);
+	const claudeRing = tab.dom.document.querySelector('.pi-quota-bar [data-qb-provider="claude-code"]');
+	tab.dom.dispatch("click", claudeRing);
+	const replaceFable = (percent) => lines.map((line) => (line.includes("Week [Fable] | 72%") ? line.replace("72%", `${percent}%`) : line));
+	tab.controller.setWidget("Quota details", replaceFable(73));
+	tab.dom.advance(60);
+	expect(context, /Fable Week73%/.test(tab.dom.document.querySelector("#pi-quota-bar-popover")?.textContent ?? ""), "pulse start must refresh pinned popover to 73%");
+	tab.controller.setWidget("Quota details", replaceFable(74));
+	tab.dom.advance(1160);
+	expect(context, /Fable Week74%/.test(tab.dom.document.querySelector("#pi-quota-bar-popover")?.textContent ?? ""), "pulse removal must refresh pinned popover to final 74%");
+}
+
 async function checkCachedAndCurrentBrowser(context) {
 	const box = sandboxOf(context);
 	const directory = join(box.root, "pi-web-session");
@@ -456,6 +472,7 @@ async function checkCachedAndCurrentBrowser(context) {
 	const secondReplay = replaySessionEvents(context, secondOutcome.events, tabs, allowed);
 	expect(context, secondReplay.verifiedPeak, "unchanged restart session must also display summary in cached tabs and four rings in current tab");
 	checkArrivalOrders(context, FakeDom, diskChunk, firstReplay.peakSummary, firstReplay.peakWidget);
+	checkConsecutiveWidgetPulses(context, FakeDom, diskChunk, firstReplay.peakSummary, firstReplay.peakWidget);
 }
 
 async function checkLegacyWire(context, script) {

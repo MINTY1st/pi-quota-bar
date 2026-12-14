@@ -334,7 +334,23 @@ test("T318 棚の props が欠落・複数・未知形・アクセサー・件�
 		assert.deepEqual(dom.warnings, []);
 		assert.ok(!JSON.stringify(dom.warnings).includes(decoy));
 	}
+	assertRenderFailureKeepsSummaryButton(details, decoy);
 });
+
+function assertRenderFailureKeepsSummaryButton(details: { key: string; summary: string; lines: string[] }, decoy: string): void {
+	const dom = new FakeDom(NOW_AT);
+	const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	controller.setStatus("command:/quota", details.summary);
+	controller.setWidget(details.key, details.lines);
+	const quotaButton = controller.shelf.querySelector(".extension-status-command")!;
+	quotaButton.after = () => {
+		throw new Error(`dom insert failed ${decoy}`);
+	};
+	vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+	assert.equal(quotaButton.hasAttribute("data-pi-quota-bar"), false);
+	assert.equal(controller.shelf.querySelector(".pi-quota-bar"), null);
+	assert.ok(!JSON.stringify(dom.warnings).includes(decoy));
+}
 
 function invalidTableCases(): Array<{ summary: string; key: string; lines: string[]; command?: string }> {
 	const base = [
@@ -347,7 +363,9 @@ function invalidTableCases(): Array<{ summary: string; key: string; lines: strin
 	const replaceLine = (index: number, line: string) => base.map((entry, position) => (position === index ? line : entry));
 	return [
 		{ summary: "Quota: Claude 99%", key: "Quota details", lines: base },
+		{ summary: "Quota: Claude 99%", key: "Quota details", lines: replaceLine(0, "Quota: Claude 99%") },
 		{ summary: "Quota: Claude !", key: "Quota details", lines: ["Quota: Claude !", base[1]!, base[2]!, "Claude · Not checked · Pending"] },
+		{ summary: "Quota: Claude !", key: "Quota details", lines: ["Quota: Claude !", base[1]!, base[2]!, "Claude · Not checked · Could not refresh (AGY_TIMEOUT)", "  Week | 46% | —"] },
 		{ summary: "Quota: Claude 46%", key: "Quota details", lines: ["Quota: Claude 46%", base[1]!, base[2]!, "Claude · Not checked · Pending"] },
 		{ summary: "残量: Claude 46%", key: "Quota details", lines: replaceLine(0, "残量: Claude 46%") },
 		{ summary: base[0]!, key: "Quota details", lines: replaceLine(3, "Claude · Checked 2026-02-29 09:00:00 UTC") },
