@@ -193,3 +193,54 @@ test("T308 最小枠と先頭枠、独自の鮮度しきい値、リセット経
 	assert.equal(claudeRing().getAttribute("data-qb-stale"), "1");
 	assert.match(popover().textContent, /3m ago[\s\S]*Week75%3m/);
 });
+
+test("T309 取得待ち、値のない失敗、前回値を残す失敗で、要約と内訳およびポップオーバーの状態・残量・取得時刻が一致し、失敗コードは要約や属性に入らない", () => {
+	const mixedStates: Snapshot = {
+		v: 1,
+		providers: {
+			"claude-code": makeState({ status: "pending", fetchedAt: null, windows: [] }),
+			"gemini-app": makeState({ status: "error", fetchedAt: null, errorCode: "QUOTA_AUTH_REJECTED", windows: [] }),
+			antigravity: makeState({ status: "error", fetchedAt: CHECKED_AT, errorCode: "AGY_TIMEOUT", windows: [makeWindow("wk", undefined, 23, WEEK_RESET)] }),
+		},
+	};
+	for (const locale of ["en", "ja"] as const) {
+		const config = configWith({ locale, providers: ["claude-code", "gemini-app", "antigravity"] });
+		const details = buildDetailsTable(mixedStates, config, NAMES, NOW_AT)!;
+		assert.equal(details.summary, locale === "en" ? "Quota: Claude – · Gemini ! · Antigravity 23%" : "残量: Claude – · Gemini ! · Antigravity 23%");
+
+		const dom = new FakeDom(NOW_AT);
+		const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+		controller.setStatus("command:/quota", details.summary);
+		controller.setWidget(details.key, details.lines);
+		vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+
+		const rings = controller.shelf.querySelectorAll(".pi-quota-bar [data-qb-provider]");
+		assert.deepEqual(rings.map((ring) => [ring.getAttribute("data-qb-level"), ring.getAttribute("data-qb-stale")]), [
+			["none", "1"],
+			["none", "1"],
+			["warn", "1"],
+		]);
+
+		const surfaceTexts = [
+			details.summary,
+			controller.shelf.querySelector("pre.extension-footer")?.textContent ?? "",
+			controller.shelf.querySelector(".extension-status-line")?.getAttribute("title") ?? "",
+			controller.shelf.querySelector(".extension-status-line")?.getAttribute("aria-label") ?? "",
+			controller.shelf.querySelector(".extension-status-command")?.getAttribute("title") ?? "",
+			controller.shelf.querySelector(".extension-status-command")?.getAttribute("aria-label") ?? "",
+			controller.shelf.querySelector(".extension-widget-trigger")?.getAttribute("title") ?? "",
+			controller.shelf.querySelector(".extension-widget-trigger")?.getAttribute("aria-label") ?? "",
+			...rings.map((ring) => ring.getAttribute("aria-label") ?? ""),
+		].join(" ");
+		assert.doesNotMatch(surfaceTexts, /QUOTA_AUTH_REJECTED|AGY_TIMEOUT/);
+
+		const popover = () => dom.document.querySelector("#pi-quota-bar-popover")!;
+		dom.dispatch("mouseover", rings[0]!);
+		assert.match(popover().textContent, locale === "en" ? /No data yet/ : /まだデータがありません/);
+		dom.dispatch("mouseover", rings[1]!);
+		assert.match(popover().textContent, /QUOTA_AUTH_REJECTED/);
+		assert.equal(popover().querySelector(".qb-pop-age")?.textContent, "");
+		dom.dispatch("mouseover", rings[2]!);
+		assert.match(popover().textContent, locale === "en" ? /3m ago[\s\S]*Week23%[\s\S]*AGY_TIMEOUT/ : /3分前[\s\S]*週23%[\s\S]*AGY_TIMEOUT/);
+	}
+});
