@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { KNOWN_PROVIDERS } from "../src/core/config.ts";
-import { buildBarScript, SETTINGS } from "../src/pi-web/bar.ts";
+import { buildBarScript, parseDetailsTable, SETTINGS } from "../src/pi-web/bar.ts";
 import { buildDetailsTable, detailsWidgetKey } from "../src/view/details.ts";
 import { summaryLine } from "../src/view/summary.ts";
 import type { ProviderState, QuotaWindow, Snapshot } from "../src/core/model.ts";
@@ -243,4 +243,87 @@ test("T309 取得待ち、値のない失敗、前回値を残す失敗で、要
 		dom.dispatch("mouseover", rings[2]!);
 		assert.match(popover().textContent, locale === "en" ? /3m ago[\s\S]*Week23%[\s\S]*AGY_TIMEOUT/ : /3分前[\s\S]*週23%[\s\S]*AGY_TIMEOUT/);
 	}
+});
+
+const MAX_GROUPS = ["OpenAI.Codex_Max-24Chars", "Antigravity_Bucket-24Chr", "Gemini-App_2.5-Pro/max24", "Claude/GPT-6.3_pro-max.1"] as const;
+const MAX_ERRORS = [
+	"CODEX_UPSTREAM_RATE_LIMIT_FAILURE_CODE40",
+	"AGY_USAGE_COMMAND_TIMED_OUT_MAX40_123456",
+	"GEMINI_QUOTA_DECODE_FAILURE_MAX40_123456",
+	"CLAUDE_STATUSLINE_READ_FAIL_MAX40_123456",
+] as const;
+
+function buildMaxBoundarySnapshot(): Snapshot {
+	const eightWindows = (maxGroup: string, headingName: string): QuotaWindow[] => [
+		makeWindow("5h", maxGroup, 100, FIVE_HOUR_RESET),
+		makeWindow("d", "Limit-Header_Group.24Chr", 90, FIVE_HOUR_RESET),
+		makeWindow("wk", undefined, 70, WEEK_RESET),
+		makeWindow("wk", "5h", 60, WEEK_RESET),
+		makeWindow("mo", "Ring-Column_Group.24Char", 50, WEEK_RESET),
+		makeWindow("x", maxGroup, 45, WEEK_RESET),
+		makeWindow("x", headingName, 40, WEEK_RESET),
+		makeWindow("x", "Week", 30, WEEK_RESET),
+	];
+	return {
+		v: 1,
+		providers: {
+			"openai-codex": makeState({ status: "error", errorCode: MAX_ERRORS[0], windows: eightWindows(MAX_GROUPS[0], "OpenAI") }),
+			antigravity: makeState({ status: "error", errorCode: MAX_ERRORS[1], windows: eightWindows(MAX_GROUPS[1], "Claude") }),
+			"gemini-app": makeState({ status: "error", errorCode: MAX_ERRORS[2], windows: eightWindows(MAX_GROUPS[2], "Other") }),
+			"claude-code": makeState({ status: "error", errorCode: MAX_ERRORS[3], windows: eightWindows(MAX_GROUPS[3], "Limit") }),
+		},
+	};
+}
+
+function verifyMaxBoundaryLocale(locale: "en" | "ja", staleAfterSec: number): void {
+	const customOrder = ["openai-codex", "antigravity", "gemini-app", "claude-code"];
+	const snapshot = buildMaxBoundarySnapshot();
+	const config = configWith({ locale, staleAfterSec, providers: customOrder });
+	const details = buildDetailsTable(snapshot, config, NAMES, NOW_AT)!;
+	assert.ok(details);
+	assert.equal(details.lines.length, SETTINGS.table.maxLines);
+	assert.ok(details.lines.every((line) => line.length > 0 && line.length <= SETTINGS.table.maxLineLength));
+	assert.ok(details.lines.join("\n").length > SETTINGS.maxLength);
+
+	const parsed = parseDetailsTable(details.lines, details.summary, details.key)!;
+	assert.ok(parsed);
+	assert.deepEqual(parsed.providers.map((provider) => provider.id), customOrder);
+	for (let i = 0; i < customOrder.length; i++) {
+		assert.equal(parsed.providers[i]!.errorCode, MAX_ERRORS[i]);
+		assert.equal(parsed.providers[i]!.windows.length, SETTINGS.maxItems);
+		assert.deepEqual(parsed.providers[i]!.windows[2], { kind: "wk", scope: undefined, percent: 70, resetSec: Math.floor(WEEK_RESET / 1000) });
+		assert.deepEqual(parsed.providers[i]!.windows[3], { kind: "wk", scope: "5h", percent: 60, resetSec: Math.floor(WEEK_RESET / 1000) });
+		assert.deepEqual(parsed.providers[i]!.windows[7], { kind: "x", scope: "Week", percent: 30, resetSec: Math.floor(WEEK_RESET / 1000) });
+	}
+
+	const dom = new FakeDom(NOW_AT);
+	const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	controller.setStatus("command:/quota", details.summary);
+	controller.setWidget(details.key, details.lines);
+	vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+	const rings = controller.shelf.querySelectorAll(".pi-quota-bar [data-qb-provider]");
+	assert.deepEqual(rings.map((ring) => ring.getAttribute("data-qb-provider")), customOrder);
+	for (let i = 0; i < rings.length; i++) {
+		dom.dispatch("mouseover", rings[i]!);
+		const popover = dom.document.querySelector("#pi-quota-bar-popover")!;
+		assert.equal(popover.querySelectorAll(".qb-row").length, SETTINGS.maxItems);
+		assert.ok(popover.textContent.includes(MAX_GROUPS[i]!));
+		assert.ok(popover.textContent.includes(MAX_ERRORS[i]!));
+	}
+}
+
+test("T310 表示名と ID は登録4社と一致し、設定順が異なり各8枠に最長のグループ名とエラーコードがあっても、見出しや既知の枠と混同せず全件を表示できる", () => {
+	assert.deepEqual(SETTINGS.table.providers, ADAPTERS.map((adapter) => [adapter.id, adapter.displayName]));
+	assert.deepEqual(SETTINGS.table.providers.map(([id]) => id), [...KNOWN_PROVIDERS]);
+	assert.deepEqual(Object.fromEntries(SETTINGS.table.providers), NAMES);
+	assert.ok(MAX_GROUPS.every((group) => group.length === 24));
+	assert.ok(MAX_ERRORS.every((code) => code.length === 40));
+
+	const mismatchedName = buildDetailsTable(buildMaxBoundarySnapshot(), configWith(), { ...NAMES, "claude-code": "CustomClaude" }, NOW_AT);
+	assert.equal(mismatchedName, undefined);
+	const unregisteredSnapshot: Snapshot = { v: 1, providers: { "custom-provider": makeState({ windows: [makeWindow("5h", undefined, 50, FIVE_HOUR_RESET)] }) } };
+	assert.equal(buildDetailsTable(unregisteredSnapshot, configWith({ providers: ["custom-provider"] }), { "custom-provider": "Custom" }, NOW_AT), undefined);
+
+	verifyMaxBoundaryLocale("en", 60);
+	verifyMaxBoundaryLocale("ja", 86400);
 });
