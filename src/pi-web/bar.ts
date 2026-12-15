@@ -649,11 +649,11 @@ export function summaryInfoOfCommand(item: Element): { label: string; key: strin
 	return { label, key };
 }
 
+// 同じ棚のトリガー群が複数あると位置と props の添字の対応が決まらないため、一つのときだけ使う。
+// 入れ子の別の棚に属する群は数えない
 export function triggersContainerOf(shelf: Element): Element | null {
-	const container = shelf.querySelector(".extension-widget-triggers");
-	if (!container) return null;
-	if (container.closest && container.closest(".extension-status-shelf") !== shelf) return null;
-	return container;
+	const containers = Array.prototype.filter.call(shelf.querySelectorAll(".extension-widget-triggers"), (container: Element) => !container.closest || container.closest(".extension-status-shelf") === shelf) as Element[];
+	return containers.length === 1 ? containers[0] : null;
 }
 
 export function isTriggerButton(element: Element | undefined): element is Element {
