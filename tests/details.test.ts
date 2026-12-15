@@ -327,3 +327,54 @@ test("T310 表示名と ID は登録4社と一致し、設定順が異なり各8
 	verifyMaxBoundaryLocale("en", 60);
 	verifyMaxBoundaryLocale("ja", 86400);
 });
+
+test("T307 OpenAI の limit_name がパスの形なら、実アダプターと正規化を経ても内訳表にパスを出さず、通常のグループ名は残す", async () => {
+	const { openAiCodexAdapter } = await import("../src/providers/openai-codex.ts");
+	const { decoyToken, fakeContext } = await import("./support/fixtures.ts");
+	const usage = (usedPercent: number) => ({ used_percent: usedPercent, limit_window_seconds: 604_800, reset_after_seconds: 3_600 });
+	const decoyPaths = ["/home/decoy/.codex/auth.json", "./secrets/token.txt", "../.config/decoy", "~/.codex/auth.json", "srv/decoy/state.json", "x/.hidden"];
+	const keptNames = ["Claude/GPT", "GPT-6 Astra <pro>"];
+	const body = {
+		rate_limit: null,
+		additional_rate_limits: [...decoyPaths, ...keptNames].map((name, index) => ({ limit_name: name, rate_limit: { primary_window: usage(index) } })),
+	};
+	const { context } = fakeContext({ host: { hasProvider: () => true, apiKey: async () => decoyToken() }, request: async () => ({ status: 200, body: JSON.stringify(body) }) });
+	const result = await openAiCodexAdapter.fetch(context);
+	assert.equal(result.kind, "ok");
+	const windows = result.kind === "ok" ? result.windows : [];
+	const snapshot: Snapshot = { v: 1, providers: { "openai-codex": makeState({ windows }) } };
+	const table = buildDetailsTable(snapshot, configWith({ locale: "en", providers: ["openai-codex"] }), NAMES, NOW_AT);
+	assert.ok(table);
+	const rows = table.lines.slice(4);
+	assert.equal(rows.length, 8);
+	for (const line of table.lines) {
+		assert.ok(!/decoy|secrets|\.codex|\.config|\.hidden|state\.json|token\.txt/.test(line), line);
+	}
+	assert.deepEqual(
+		rows.slice(6).map((line) => line.split(" | ")[0]),
+		["  Week [Claude/GPT]", "  Week [GPT-6-Astra--pro-]"],
+	);
+	assert.ok(rows.slice(0, 6).every((line) => line.indexOf("  Week | ") === 0), rows.join("\n"));
+	assert.ok(parseDetailsTable(table.lines, table.summary, table.key));
+});
+
+test("T313 期限のない複数枠で、送信時点でも成立しない要約（最小枠で最小でない値、先頭枠で先頭でない値）の表は拒否し、期限のある枠が先に切れた可能性がある組み合わせは受理する", () => {
+	const header = (ring: "lowest" | "first") => (ring === "lowest" ? "Ring: lowest remaining · Fade after 1800 seconds" : "Ring: first limit · Fade after 1800 seconds");
+	const tableWith = (summary: string, ring: "lowest" | "first", windows: string[]) => [summary, header(ring), "Limit [group] | Left | Reset (UTC)", "Claude · Checked 2026-12-14 09:00:00 UTC", ...windows];
+	const unknownBoth = ["  5h | 95% | —", "  Week | 46% | —"];
+	const fiveExpirable = ["  5h | 95% | 2026-12-14 14:00:00", "  Week | 46% | —"];
+	const weekExpirable = ["  5h | 95% | —", "  Week | 46% | 2026-12-18 00:00:00"];
+	const parse = (summary: string, ring: "lowest" | "first", windows: string[]) => parseDetailsTable(tableWith(summary, ring, windows), summary, "Quota details");
+	const firstLabel = SETTINGS.table.en.rings.first;
+	assert.equal(header("first"), `Ring: ${firstLabel} · Fade after 1800 seconds`);
+
+	assert.equal(parse("Quota: Claude 95%", "lowest", unknownBoth), undefined);
+	assert.equal(parse("Quota: Claude 46%", "first", unknownBoth), undefined);
+	assert.equal(parse("Quota: Claude 95%", "first", fiveExpirable), undefined);
+	assert.ok(parse("Quota: Claude 46%", "lowest", unknownBoth));
+	assert.ok(parse("Quota: Claude 95%", "first", unknownBoth));
+	assert.ok(parse("Quota: Claude 46%", "first", fiveExpirable));
+	assert.ok(parse("Quota: Claude 95%", "lowest", weekExpirable));
+	assert.ok(parse("Quota: Claude 46%", "lowest", weekExpirable));
+	assert.equal(parse("Quota: Claude 72%", "lowest", weekExpirable), undefined);
+});
