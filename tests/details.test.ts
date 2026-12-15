@@ -382,4 +382,16 @@ test("期限のない複数枠で、送信時点でも成立しない要約（�
 	assert.ok(parse("Quota: Claude 95%", "lowest", weekExpirable));
 	assert.ok(parse("Quota: Claude 46%", "lowest", weekExpirable));
 	assert.equal(parse("Quota: Claude 72%", "lowest", weekExpirable), undefined);
+
+	const sameReset = ["  5h | 95% | 2026-12-14 14:00:00", "  Week | 46% | 2026-12-14 14:00:00"];
+	assert.equal(parse("Quota: Claude 95%", "lowest", sameReset), undefined);
+	assert.equal(parse("Quota: Claude 46%", "first", sameReset), undefined);
+	assert.ok(parse("Quota: Claude 46%", "lowest", sameReset));
+	assert.ok(parse("Quota: Claude 95%", "first", sameReset));
+	const laterWeek = ["  5h | 95% | 2026-12-14 14:00:00", "  Week | 46% | 2026-12-18 00:00:00", "  Week [Fable] | 72% | 2026-12-18 00:00:00"];
+	assert.ok(parse("Quota: Claude 46%", "lowest", laterWeek));
+	assert.equal(parse("Quota: Claude 72%", "lowest", laterWeek), undefined);
+	assert.ok(parse("Quota: Claude 46%", "first", laterWeek));
+	assert.ok(parse("Quota: Claude 95%", "first", laterWeek));
+	assert.equal(parse("Quota: Claude 72%", "first", laterWeek), undefined);
 });
