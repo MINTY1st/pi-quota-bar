@@ -1,5 +1,5 @@
 // 拡張を偽の Pi で動かすための道具。ホスト・セッションの ctx・collector・時計を偽物にする
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createExtension } from "../../src/extension.ts";
 import type { ExtensionOptions } from "../../src/extension.ts";
 import { createCollector } from "../../src/core/collector.ts";
@@ -8,7 +8,7 @@ import type { Snapshot } from "../../src/core/model.ts";
 import type { AdapterResult, QuotaAdapter } from "../../src/providers/adapter.ts";
 import { configWith, HOME, memoryFiles, NOW, STATE } from "./fixtures.ts";
 
-export const PI_WEB = join("/", "pi-web");
+export const PI_WEB = resolve("/", "pi-web");
 export const LAYOUT = join(PI_WEB, ".next", "static", "chunks", "app", "layout-abc.js");
 export const CHUNK = "(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[7177],{}]);";
 
