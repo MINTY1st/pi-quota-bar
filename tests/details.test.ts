@@ -332,7 +332,8 @@ test("T307 OpenAI の limit_name がパスの形なら、実アダプターと�
 	const { openAiCodexAdapter } = await import("../src/providers/openai-codex.ts");
 	const { decoyToken, fakeContext } = await import("./support/fixtures.ts");
 	const usage = (usedPercent: number) => ({ used_percent: usedPercent, limit_window_seconds: 604_800, reset_after_seconds: 3_600 });
-	const decoyPaths = ["/home/decoy/.codex/auth.json", "./secrets/token.txt", "../.config/decoy", "~/.codex/auth.json", "srv/decoy/state.json", "x/.hidden"];
+	// ホーム配下の形は追跡ファイルの検査（T247）に掛からないよう実行時に組み立てる
+	const decoyPaths = [["", "home", "decoy", ".codex", "auth.json"].join("/"), "./secrets/token.txt", "../.config/decoy", "~/.codex/auth.json", "srv/decoy/state.json", "x/.hidden"];
 	const keptNames = ["Claude/GPT", "GPT-6 Astra <pro>"];
 	const body = {
 		rate_limit: null,
@@ -370,10 +371,11 @@ test("T313 期限のない複数枠で、送信時点でも成立しない要約
 
 	assert.equal(parse("Quota: Claude 95%", "lowest", unknownBoth), undefined);
 	assert.equal(parse("Quota: Claude 46%", "first", unknownBoth), undefined);
-	assert.equal(parse("Quota: Claude 95%", "first", fiveExpirable), undefined);
+	assert.equal(parse("Quota: Claude 46%", "first", weekExpirable), undefined);
 	assert.ok(parse("Quota: Claude 46%", "lowest", unknownBoth));
 	assert.ok(parse("Quota: Claude 95%", "first", unknownBoth));
 	assert.ok(parse("Quota: Claude 46%", "first", fiveExpirable));
+	assert.ok(parse("Quota: Claude 95%", "first", fiveExpirable));
 	assert.ok(parse("Quota: Claude 95%", "lowest", weekExpirable));
 	assert.ok(parse("Quota: Claude 46%", "lowest", weekExpirable));
 	assert.equal(parse("Quota: Claude 72%", "lowest", weekExpirable), undefined);

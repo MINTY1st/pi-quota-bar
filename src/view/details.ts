@@ -18,6 +18,15 @@ type TableVocabulary = ReturnType<typeof tableOf>;
 
 const REGISTERED_NAMES = new Map<string, string>(SETTINGS.table.providers);
 
+// 正規化後も / と . は残るため、取得元がファイルの場所を枠名に入れると表にそのまま出る。
+// 先頭の /（~/ は -/ になる）、隠しフォルダの /.、2 つ以上の / をパスとみなし、「Claude/GPT」は残す
+const PATH_LIKE = /^[.~-]*\/|\/\.|\/.*\//;
+
+function tableScope(value: string | undefined): string | undefined {
+	const scope = normalizeScope(value);
+	return scope === undefined || PATH_LIKE.test(scope) ? undefined : scope;
+}
+
 export function detailsWidgetKey(locale: Lang): string {
 	return tableOf(locale).key;
 }
@@ -33,7 +42,7 @@ function formatProviderLine(provider: BarProvider, words: TableVocabulary): stri
 
 function formatWindowLine(window: BarWindow, words: TableVocabulary): string {
 	const kindLabel = words.kinds[window.kind] ?? words.kinds.x!;
-	const scope = normalizeScope(window.scope);
+	const scope = tableScope(window.scope);
 	const limitCell = scope === undefined ? kindLabel : `${kindLabel} [${scope}]`;
 	const leftCell = window.percent === null ? "—" : `${window.percent}%`;
 	const resetUtc = window.resetSec === null ? undefined : formatUtcSec(window.resetSec);

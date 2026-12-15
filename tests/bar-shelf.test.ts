@@ -418,6 +418,8 @@ function invalidTableCases(): Array<{ summary: string; key: string; lines: strin
 		{ summary: "Quota: Claude 46% · Claude 46%", key: "Quota details", lines: ["Quota: Claude 46% · Claude 46%", base[1]!, base[2]!, base[3]!, base[4]!, base[3]!, base[4]!] },
 		{ summary: base[0]!, key: "Quota details", lines: [...base, ...Array.from({ length: 8 }, () => base[4]!)] },
 		{ summary: base[0]!, key: "Quota details", lines: base.slice(0, 3) },
+		{ summary: "Quota: Claude 95%", key: "Quota details", lines: ["Quota: Claude 95%", base[1]!, base[2]!, base[3]!, "  5h | 95% | —", "  Week | 46% | —"] },
+		{ summary: base[0]!, key: "Quota details", lines: [base[0]!, "Ring: first limit · Fade after 1800 seconds", base[2]!, base[3]!, "  5h | 95% | —", "  Week | 46% | —"] },
 		{ summary: base[0]!, key: "Quota details", lines: [...base, ...Array.from({ length: 35 }, () => base[4]!)] },
 		{ summary: base[0]!, key: "Quota details", lines: [...base, "  " + "x".repeat(255)] },
 		{ summary: base[0]!, key: "Quota details", lines: replaceLine(4, "  Week\t| 46% | 2026-12-18 00:00:00") },
