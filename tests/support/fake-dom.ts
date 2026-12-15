@@ -427,14 +427,17 @@ export class FakeDom {
 	 * キーが command:/… のステータス（Pi Web 0.20 以降）。React はボタンを描き、ラベルを文字のノードとして直に入れる。
 	 * カスタムフッター（setFooter）があると Pi Web 0.22 以降はこれだけを描く
 	 */
-	addCommandItem(label: string): FakeNode {
+	addCommandItem(label: string, commandName = "/quota"): FakeNode {
 		const probe = this.addStatusItem("");
 		const line = probe.parentNode!;
 		probe.remove();
+		const collapsed = label.trim().replace(/[\t\r\n ]+/g, " ");
 		const item = line.appendChild(this.createElement("button"));
 		item.className = "extension-status-item extension-status-command";
 		item.setAttribute("type", "button");
-		item.textContent = label;
+		item.setAttribute("title", `${collapsed} · ${commandName}`);
+		item.setAttribute("aria-label", `${collapsed} (${commandName})`);
+		item.textContent = collapsed;
 		return item;
 	}
 

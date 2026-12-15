@@ -622,12 +622,15 @@ export function ownData(target: unknown, name: string): { ok: true; value: unkno
 	}
 }
 
+export function isQuotaCommandButton(item: Element, label: string): boolean {
+	return item.getAttribute("title") === `${label} · /quota` && item.getAttribute("aria-label") === `${label} (/quota)`;
+}
+
 export function summaryInfoOfCommand(item: Element): { label: string; key: string } | undefined {
 	if (!isCommandItem(item)) return undefined;
 	const label = (item.textContent || "").trim();
 	const key = label.indexOf(SETTINGS.table.en.summaryPrefix) === 0 ? SETTINGS.table.en.key : label.indexOf(SETTINGS.table.ja.summaryPrefix) === 0 ? SETTINGS.table.ja.key : "";
-	if (key === "") return undefined;
-	if (item.getAttribute("title") !== `${label} · /quota` || item.getAttribute("aria-label") !== `${label} (/quota)`) return undefined;
+	if (key === "" || !isQuotaCommandButton(item, label)) return undefined;
 	return { label, key };
 }
 
@@ -717,7 +720,11 @@ export function readCommandModel(item: Element): { model: BarModel | undefined; 
 
 export function resolveItemModel(item: Element): { model: BarModel | undefined; trigger: Element | null } {
 	const raw = sourceText(item).trim();
-	if (raw.indexOf("qb1 ") === 0) return { model: parseWire(raw), trigger: null };
+	if (raw.indexOf("qb1 ") === 0) {
+		if (isCommandItem(item) && !isQuotaCommandButton(item, raw)) return { model: undefined, trigger: null };
+		const model = parseWire(raw);
+		return { model: model && model.providers.length > 0 ? model : undefined, trigger: null };
+	}
 	return readCommandModel(item);
 }
 
@@ -740,6 +747,10 @@ export function entryForBar(state: BarState, bar: Element | null, id: string): {
 
 /** React が描いた要素に行うのは、属性 1 つの追加と、末尾への子 1 つ（コマンドのボタンならすぐ後ろへの兄弟 1 つ）の追加だけ */
 export function renderItem(view: BarView, state: BarState, item: Element, model: BarModel): void {
+	if (model.providers.length === 0) {
+		restoreItem(item);
+		return;
+	}
 	try {
 		const html = barHtml(model, view.Date.now());
 		let bar = ownBar(item) as (Element & { qbHtml?: string }) | null;
@@ -932,7 +943,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, isQuotaCommandButton, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {

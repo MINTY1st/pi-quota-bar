@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { buildBarScript } from "../src/pi-web/bar.ts";
+import { buildBarScript, installBar, renderItem } from "../src/pi-web/bar.ts";
+import type { BarView } from "../src/pi-web/bar.ts";
 import { buildDetailsTable } from "../src/view/details.ts";
 import type { ProviderState, QuotaWindow, Snapshot } from "../src/core/model.ts";
 import { displayNames } from "../src/providers/registry.ts";
@@ -91,6 +92,40 @@ function runVersionOrderCase(version: PiWebVersion, withFooter: boolean, order: 
 	}
 }
 
+function checkOtherCommandsUntouchedByLegacyPrefix(): void {
+	const legacyWire = "qb1 lang=en ring=lowest stale=1800 | claude-code n=Claude s=ok t=1765702800 wk=46@1766016000";
+	for (const version of ["0.20.0", "0.22.0", "0.22.1"] as const) {
+		const dom = new FakeDom(NOW_AT);
+		const details = buildDetailsTable(SAMPLE_SNAPSHOT, configWith(), NAMES, NOW_AT)!;
+		const controller = dom.createPiWebShelf({ version, withFooter: true });
+		controller.setStatus("command:/build", "qb1 task");
+		controller.setStatus("command:/deploy", legacyWire);
+		controller.setStatus("command:/quota", details.summary);
+		controller.setWidget(details.key, details.lines);
+		vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+		dom.advance(60);
+
+		const bars = controller.shelf.querySelectorAll(".pi-quota-bar");
+		assert.equal(bars.length, 1, version);
+		const commands = controller.shelf.querySelectorAll(".extension-status-command");
+		const buildButton = commands.find((button) => button.getAttribute("title")?.endsWith(" · /build"))!;
+		const deployButton = commands.find((button) => button.getAttribute("title")?.endsWith(" · /deploy"))!;
+		const quotaButton = commands.find((button) => button.getAttribute("title")?.endsWith(" · /quota"))!;
+		assert.equal(buildButton.hasAttribute("data-pi-quota-bar"), false);
+		assert.equal(deployButton.hasAttribute("data-pi-quota-bar"), false);
+		assert.equal(quotaButton.getAttribute("data-pi-quota-bar"), "1");
+		assert.equal(quotaButton.nextElementSibling, bars[0]);
+
+		controller.setWidget(details.key, undefined);
+		controller.setStatus("command:/quota", legacyWire);
+		dom.advance(60);
+		assert.equal(controller.shelf.querySelectorAll(".pi-quota-bar").length, 1, version);
+		assert.equal(buildButton.hasAttribute("data-pi-quota-bar"), false);
+		assert.equal(deployButton.hasAttribute("data-pi-quota-bar"), false);
+		assert.equal(quotaButton.getAttribute("data-pi-quota-bar"), "1");
+	}
+}
+
 test("T311 0.20.0 の単一の子と 0.22.0・0.22.1 の配列の子で、フッター指定の有無や表と要約の到着順を問わず対象の隣だけにリングが一組でき、フッター・他コマンド・timeline を変更しない", () => {
 	const versions: readonly PiWebVersion[] = ["0.20.0", "0.22.0", "0.22.1"];
 	const orders = ["script-first", "status-first", "widget-first"] as const;
@@ -99,6 +134,7 @@ test("T311 0.20.0 の単一の子と 0.22.0・0.22.1 の配列の子で、フッ
 			for (const order of orders) runVersionOrderCase(version, withFooter, order);
 		}
 	}
+	checkOtherCommandsUntouchedByLegacyPrefix();
 });
 
 test("T312 要約不変で週枠や時刻だけが連続して変わると、内訳の更新表示の解除後の再走査で最後の値が固定中のポップオーバーにも反映され、同一内容では書き直さない", () => {
@@ -387,7 +423,21 @@ function invalidTableCases(): Array<{ summary: string; key: string; lines: strin
 		{ summary: base[0]!, key: "Quota details", lines: replaceLine(4, "  Week\t| 46% | 2026-12-18 00:00:00") },
 		{ summary: base[0]!, key: "Quota details", lines: replaceLine(4, "  Week [<img src=x onerror=1>] | 46% | 2026-12-18 00:00:00") },
 		{ summary: base[0]!, key: "Quota details", lines: base, command: "command:/other" },
+		{ summary: "qb1 task", key: "Quota details", lines: base },
+		{ summary: "qb1 task", key: "Quota details", lines: base, command: "command:/build" },
+		{ summary: "qb1 lang=en ring=lowest stale=1800 | claude-code n=Claude s=ok t=1765702800 wk=46@1766016000", key: "Quota details", lines: base, command: "command:/build" },
 	];
+}
+
+function checkEmptyProviderModelLeavesItemVisible(): void {
+	const dom = new FakeDom(NOW_AT);
+	const item = dom.addStatusItem("qb1 task");
+	const state = installBar(dom.window as unknown as BarView);
+	assert.equal(item.hasAttribute("data-pi-quota-bar"), false);
+	assert.equal(dom.document.querySelector(".pi-quota-bar"), null);
+	renderItem(dom.window as unknown as BarView, state, item as unknown as Element, { lang: "en", ring: "lowest", staleSec: 1800, providers: [] });
+	assert.equal(item.hasAttribute("data-pi-quota-bar"), false);
+	assert.equal(dom.document.querySelector(".pi-quota-bar"), null);
 }
 
 test("T313 要約と表の不一致、不正な日時・列・会社・文字、過長・欠損・HTML混入、別コマンドでは以前のリングとポップオーバーを除き、元の表示を保つ", () => {
@@ -426,6 +476,7 @@ test("T313 要約と表の不一致、不正な日時・列・会社・文字、
 		assert.equal(shownButton.textContent, testCase.summary);
 		assert.ok(!dom.htmlLog.some((html) => /<img|<script|onerror/i.test(html)));
 	}
+	checkEmptyProviderModelLeavesItemVisible();
 });
 
 function attachForbiddenBrowserApis(dom: FakeDom, tripped: string[]): void {
