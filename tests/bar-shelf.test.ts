@@ -371,7 +371,31 @@ test("T318 棚の props が欠落・複数・未知形・アクセサー・件�
 		assert.ok(!JSON.stringify(dom.warnings).includes(decoy));
 	}
 	assertRenderFailureKeepsSummaryButton(details, decoy);
+	assertDuplicateTriggerGroupsFallBack(details);
 });
+
+function assertDuplicateTriggerGroupsFallBack(details: { key: string; summary: string; lines: string[] }): void {
+	const dom = new FakeDom(NOW_AT);
+	const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+	controller.setStatus("command:/quota", details.summary);
+	controller.setWidget(details.key, details.lines);
+	dom.advance(60);
+	assert.equal(controller.shelf.querySelectorAll(".pi-quota-bar").length, 1);
+
+	const original = controller.shelf.querySelector(".extension-widget-triggers")!;
+	const duplicate = original.parentNode!.appendChild(dom.createElement("div"));
+	duplicate.className = "extension-widget-triggers";
+	duplicate.innerHTML = original.innerHTML;
+	assert.equal(controller.shelf.querySelectorAll(".extension-widget-triggers").length, 2);
+	dom.mutate();
+	dom.advance(60);
+
+	const quotaButton = controller.shelf.querySelector(".extension-status-command")!;
+	assert.equal(quotaButton.hasAttribute("data-pi-quota-bar"), false);
+	assert.equal(quotaButton.textContent, details.summary);
+	assert.equal(controller.shelf.querySelector(".pi-quota-bar"), null);
+}
 
 function assertRenderFailureKeepsSummaryButton(details: { key: string; summary: string; lines: string[] }, decoy: string): void {
 	const dom = new FakeDom(NOW_AT);
