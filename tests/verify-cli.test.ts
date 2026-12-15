@@ -4,6 +4,14 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+// @ts-expect-error Verify CLI runs directly under Node.
+import { createShelfTab, Failure, verifyBrowserSessions } from "../scripts/verify.mjs";
+import type { Snapshot } from "../src/core/model.ts";
+import { buildBarScript } from "../src/pi-web/bar.ts";
+import { displayNames } from "../src/providers/registry.ts";
+import { buildDetailsTable } from "../src/view/details.ts";
+import { FakeDom } from "./support/fake-dom.ts";
+import { configWith } from "./support/fixtures.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const VERIFY = join(ROOT, "scripts", "verify.mjs");
@@ -76,7 +84,70 @@ test("T262 run browser は当てたチャンクのスクリプトをリング・
 	assert.equal(broken.status, 1);
 });
 
+function buildReplayFixtures() {
+	const now = Date.now();
+	const futureReset = 4_071_513_600_000;
+	const state = (windows: Array<{ kind: "5h" | "wk"; scope?: string; remainingPercent: number }>) => ({
+		status: "ok" as const,
+		fetchedAt: now,
+		attemptAt: null,
+		failures: 0,
+		errorCode: null,
+		windows: windows.map((entry) => ({ kind: entry.kind, scope: entry.scope, remainingPercent: entry.remainingPercent, resetsAt: futureReset, active: true })),
+	});
+	const fourSnapshot: Snapshot = {
+		v: 1,
+		providers: {
+			"claude-code": state([{ kind: "5h", remainingPercent: 95 }, { kind: "wk", remainingPercent: 46 }, { kind: "wk", scope: "Fable", remainingPercent: 72 }]),
+			"gemini-app": state([{ kind: "5h", remainingPercent: 80 }, { kind: "wk", remainingPercent: 60 }]),
+			antigravity: state([{ kind: "wk", scope: "Claude/GPT", remainingPercent: 23 }]),
+			"openai-codex": state([{ kind: "5h", remainingPercent: 66 }, { kind: "wk", remainingPercent: 95 }]),
+		},
+	};
+	const names = displayNames();
+	const fourDetails = buildDetailsTable(fourSnapshot, configWith(), names, now)!;
+	const claudeOnlyDetails = buildDetailsTable({ v: 1, providers: { "claude-code": fourSnapshot.providers["claude-code"]! } }, configWith({ providers: ["claude-code"] }), names, now)!;
+	const validEvents = [
+		{ kind: "status", key: "command:/quota", text: fourDetails.summary },
+		{ kind: "widget", key: "Quota details", lines: fourDetails.lines },
+		{ kind: "status", key: "command:/quota", text: null },
+		{ kind: "widget", key: "Quota details", lines: null },
+	];
+	const regressedEvents = [
+		{ kind: "status", key: "command:/quota", text: fourDetails.summary },
+		{ kind: "widget", key: "Quota details", lines: fourDetails.lines },
+		{ kind: "status", key: "command:/quota", text: claudeOnlyDetails.summary },
+		{ kind: "widget", key: "Quota details", lines: claudeOnlyDetails.lines },
+		{ kind: "status", key: "command:/quota", text: null },
+		{ kind: "widget", key: "Quota details", lines: null },
+	];
+	const makeTabs = () => {
+		const cachedChunk = "(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[7177],{}]);";
+		const diskChunk = `${cachedChunk}\n/* pi-quota-bar:start */${buildBarScript()}/* pi-quota-bar:end */\n`;
+		return {
+			cachedTab: createShelfTab(FakeDom, cachedChunk),
+			reloadedTab: createShelfTab(FakeDom, cachedChunk),
+			currentTab: createShelfTab(FakeDom, diskChunk),
+		};
+	};
+	return { validEvents, regressedEvents, makeTabs };
+}
+
 test("T305 検証 CLI の browser は未適用キャッシュでの再読込と同時に現行タブへ同じ実拡張の出力を渡し、旧タブでは要約、現行タブでは4社のリングと全枠のポップオーバーを表示する", posixOnly, (testContext) => {
+	const { validEvents, regressedEvents, makeTabs } = buildReplayFixtures();
+	const withoutStatusClear = validEvents.filter((event) => !(event.kind === "status" && event.text === null));
+	const withoutWidgetClear = validEvents.filter((event) => !(event.kind === "widget" && event.lines === null));
+	assert.doesNotThrow(() => verifyBrowserSessions({ breakPending: false }, makeTabs(), validEvents, validEvents));
+	for (const badEvents of [regressedEvents, withoutStatusClear, withoutWidgetClear]) {
+		assert.throws(() => verifyBrowserSessions({ breakPending: false }, makeTabs(), badEvents, validEvents), Failure);
+		assert.throws(() => verifyBrowserSessions({ breakPending: false }, makeTabs(), validEvents, badEvents), Failure);
+	}
+	const tabsWithLeftoverRing = makeTabs();
+	const strayBar = tabsWithLeftoverRing.currentTab.dom.createElement("span");
+	strayBar.className = "pi-quota-bar";
+	tabsWithLeftoverRing.currentTab.shelf.appendChild(strayBar);
+	assert.throws(() => verifyBrowserSessions({ breakPending: false }, tabsWithLeftoverRing, validEvents, validEvents), Failure);
+
 	const browserOnly = verify(testContext, ["run", "browser"]);
 	assert.equal(browserOnly.status, 0, browserOnly.stdout + browserOnly.stderr);
 	assert.deepEqual(browserOnly.lines, ["ok browser", "verify: 1 passed, 0 failed"]);

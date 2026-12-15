@@ -386,32 +386,34 @@ function assertTabState(context, tabs, currentSummary, allowed) {
 	expect(context, matchesAll, `cached chunk tab exposed non-summary text: ${String(currentSummary).slice(0, 80)}`);
 }
 
+function recordSessionEvent(context, state, event) {
+	if (event.kind === "status") {
+		expect(context, event.key === "command:/quota", `unexpected status key ${event.key}`);
+		state.currentSummary = event.text ?? null;
+		if (state.currentSummary !== null) state.lastNonEmptySummary = state.currentSummary;
+		return;
+	}
+	expect(context, event.key === "Quota details", `unexpected widget key ${event.key}`);
+	state.currentWidget = event.lines ?? null;
+	if (state.currentWidget !== null) state.lastNonEmptyWidget = state.currentWidget;
+}
+
 function replaySessionEvents(context, events, tabs, allowed) {
-	let currentSummary = null;
-	let currentWidget = null;
-	let peakSummary = null;
-	let peakWidget = null;
-	let verifiedPeak = false;
+	const state = { currentSummary: null, currentWidget: null, lastNonEmptySummary: null, lastNonEmptyWidget: null, peakSummary: null, peakWidget: null, verifiedPeak: false };
 	for (const event of events) {
-		if (event.kind === "status") {
-			expect(context, event.key === "command:/quota", `unexpected status key ${event.key}`);
-			currentSummary = event.text;
-		} else {
-			expect(context, event.key === "Quota details", `unexpected widget key ${event.key}`);
-			currentWidget = event.lines;
-		}
+		recordSessionEvent(context, state, event);
 		for (const tab of [tabs.cachedTab, tabs.reloadedTab, tabs.currentTab]) applyUiEvent(tab, event);
-		assertTabState(context, tabs, currentSummary, allowed);
-		if (currentSummary === EXPECTED_SUMMARY && currentWidget?.[0] === EXPECTED_SUMMARY) {
-			peakSummary = currentSummary;
-			peakWidget = currentWidget;
-			if (!verifiedPeak) {
+		assertTabState(context, tabs, state.currentSummary, allowed);
+		if (state.currentSummary === EXPECTED_SUMMARY && state.currentWidget?.[0] === EXPECTED_SUMMARY) {
+			state.peakSummary = state.currentSummary;
+			state.peakWidget = state.currentWidget;
+			if (!state.verifiedPeak) {
 				verifyCurrentTabRings(context, tabs.currentTab);
-				verifiedPeak = true;
+				state.verifiedPeak = true;
 			}
 		}
 	}
-	return { currentSummary, currentWidget, peakSummary, peakWidget, verifiedPeak };
+	return state;
 }
 
 function checkArrivalOrders(context, FakeDom, diskChunk, summary, lines) {
@@ -447,6 +449,32 @@ function checkConsecutiveWidgetPulses(context, FakeDom, diskChunk, summary, line
 	expect(context, /Fable Week74%/.test(tab.dom.document.querySelector("#pi-quota-bar-popover")?.textContent ?? ""), "pulse removal must refresh pinned popover to final 74%");
 }
 
+export { EXPECTED_SUMMARY, Failure, createShelfTab, replaySessionEvents, validShortSummaries, verifyBrowserSessions };
+
+function isTabCleared(tab) {
+	const line = tab.shelf.querySelector(".extension-status-line");
+	const statusCleared = tab.shelf.querySelector(".extension-status-command") === null && tab.shelf.querySelector("pre.extension-footer") === null && line?.getAttribute("title") === null && line?.getAttribute("aria-label") === null;
+	const widgetCleared = tab.shelf.querySelector(".extension-widget-trigger") === null && tab.shelf.querySelector(".extension-widget-content") === null;
+	const ringsCleared = tab.dom.document.querySelector(".pi-quota-bar") === null && tab.dom.document.querySelector("#pi-quota-bar-popover") === null;
+	return statusCleared && widgetCleared && ringsCleared;
+}
+
+function assertSessionCompleted(context, tabs, replay, label) {
+	expect(context, replay.verifiedPeak, `${label}: must render four-provider rings in current tab`);
+	expect(context, replay.lastNonEmptySummary === EXPECTED_SUMMARY && replay.lastNonEmptyWidget?.[0] === EXPECTED_SUMMARY, `${label}: last non-empty summary must match "${EXPECTED_SUMMARY}"`);
+	expect(context, replay.currentSummary === null && replay.currentWidget === null, `${label}: shutdown must clear status and details widget`);
+	const allTabsCleared = [tabs.cachedTab, tabs.reloadedTab, tabs.currentTab].every(isTabCleared);
+	expect(context, allTabsCleared, `${label}: shutdown must clear status, details widget and rings across tabs`);
+}
+
+function verifyBrowserSessions(context, tabs, firstEvents, secondEvents, allowed = validShortSummaries()) {
+	const firstReplay = replaySessionEvents(context, firstEvents, tabs, allowed);
+	assertSessionCompleted(context, tabs, firstReplay, "first session");
+	const secondReplay = replaySessionEvents(context, secondEvents, tabs, allowed);
+	assertSessionCompleted(context, tabs, secondReplay, "restart session");
+	return { firstReplay, secondReplay };
+}
+
 async function checkCachedAndCurrentBrowser(context) {
 	const box = sandboxOf(context);
 	const directory = join(box.root, "pi-web-session");
@@ -465,12 +493,7 @@ async function checkCachedAndCurrentBrowser(context) {
 		reloadedTab: createShelfTab(FakeDom, cachedChunk),
 		currentTab: createShelfTab(FakeDom, diskChunk),
 	};
-	const allowed = validShortSummaries();
-	const firstReplay = replaySessionEvents(context, firstOutcome.events, tabs, allowed);
-	expect(context, firstReplay.verifiedPeak && firstReplay.currentSummary === null && firstReplay.currentWidget === null, "first session must reach four-provider rings and clear on shutdown");
-	expect(context, tabs.currentTab.dom.document.querySelector(".pi-quota-bar") === null, "shutdown must remove rings from current tab");
-	const secondReplay = replaySessionEvents(context, secondOutcome.events, tabs, allowed);
-	expect(context, secondReplay.verifiedPeak, "unchanged restart session must also display summary in cached tabs and four rings in current tab");
+	const { firstReplay } = verifyBrowserSessions(context, tabs, firstOutcome.events, secondOutcome.events);
 	checkArrivalOrders(context, FakeDom, diskChunk, firstReplay.peakSummary, firstReplay.peakWidget);
 	checkConsecutiveWidgetPulses(context, FakeDom, diskChunk, firstReplay.peakSummary, firstReplay.peakWidget);
 }
@@ -624,4 +647,6 @@ async function main(argv) {
 	return runChecks(feature === undefined ? FEATURES : [feature]);
 }
 
-process.exitCode = await main(process.argv.slice(2));
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+	process.exitCode = await main(process.argv.slice(2));
+}
