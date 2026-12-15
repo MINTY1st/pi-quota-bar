@@ -19,8 +19,9 @@ type TableVocabulary = ReturnType<typeof tableOf>;
 const REGISTERED_NAMES = new Map<string, string>(SETTINGS.table.providers);
 
 // 正規化後も / と . は残るため、取得元がファイルの場所を枠名に入れると表にそのまま出る。
-// 先頭の /（~/ は -/ になる）、隠しフォルダの /.、2 つ以上の / をパスとみなし、「Claude/GPT」は残す
-const PATH_LIKE = /^[.~-]*\/|\/\.|\/.*\//;
+// 先頭の /（~/ は -/ になる）、隠しフォルダの /.、2 つ以上の / と、/ を含み英字の拡張子で終わるファイル名
+// （config/auth.json）をパスとみなす。「Claude/GPT」や数字だけの版（Claude/GPT-6.2）は残す
+const PATH_LIKE = /^[.~-]*\/|\/\.|\/.*\/|\/.*\.[A-Za-z][A-Za-z0-9]*$/;
 
 function tableScope(value: string | undefined): string | undefined {
 	const scope = normalizeScope(value);
