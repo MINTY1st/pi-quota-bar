@@ -364,6 +364,59 @@ async function checkWebEdgeModes(): Promise<void> {
 	await settle();
 	assert.equal(lastStatus(failingWidgetSession)?.[1], "Quota: Claude 46% · Gemini 60% · Antigravity 23%");
 	await assert.doesNotReject(failingWidgetHost.host.emit("session_shutdown", failingWidgetSession.context));
+
+	await checkWidgetUpdateFailureClearsStale();
+}
+
+async function checkWidgetUpdateFailureClearsStale(): Promise<void> {
+	const observedAt = Date.UTC(2026, 11, 14, 9, 0, 0);
+	const resetAt = Date.UTC(2026, 11, 18, 0, 0, 0);
+	const claudeWithFable = (fablePercent: number) => ({
+		kind: "ok" as const,
+		observedAt,
+		windows: [
+			{ kind: "5h" as const, scope: undefined, remainingPercent: 95, resetsAt: resetAt, active: true },
+			{ kind: "wk" as const, scope: undefined, remainingPercent: 46, resetsAt: resetAt, active: true },
+			{ kind: "wk" as const, scope: "Fable", remainingPercent: fablePercent, resetsAt: resetAt, active: true },
+		],
+	});
+	const adapter = staticAdapter("claude-code", "Claude", [claudeWithFable(72), claudeWithFable(74), claudeWithFable(72), claudeWithFable(76)], true);
+	const { host, collector } = harness({ piWeb: true, adapters: [adapter], config: configWith({ providers: ["claude-code"] }) });
+	const session = fakeSession();
+	await host.emit("session_start", session.context);
+	await settle();
+	assert.equal(lastStatus(session)?.[1], "Quota: Claude 46%");
+	assert.ok(session.widgets[session.widgets.length - 1]?.[1]?.some((line) => line.includes("Week [Fable] | 72%")));
+
+	const originalSetWidget = session.context.ui.setWidget!;
+	let failUpdatesOnly = true;
+	let failedUpdateAttempts = 0;
+	session.context.ui.setWidget = (key, lines) => {
+		if (failUpdatesOnly && lines !== undefined) {
+			failedUpdateAttempts += 1;
+			throw new Error("widget update failed");
+		}
+		originalSetWidget(key, lines);
+	};
+	await assert.doesNotReject(collector.refresh());
+	assert.equal(failedUpdateAttempts, 1);
+	assert.equal(lastStatus(session)?.[1], "Quota: Claude 46%");
+	assert.deepEqual(session.widgets[session.widgets.length - 1], ["Quota details", undefined]);
+
+	failUpdatesOnly = false;
+	await collector.refresh();
+	assert.ok(session.widgets[session.widgets.length - 1]?.[1]?.some((line) => line.includes("Week [Fable] | 72%")));
+
+	Object.defineProperty(session.context.ui, "setWidget", {
+		get() {
+			throw new Error("setWidget getter failed");
+		},
+		configurable: true,
+	});
+	await assert.doesNotReject(collector.refresh());
+	Object.defineProperty(session.context.ui, "setWidget", { value: originalSetWidget, writable: true, configurable: true });
+	await host.emit("session_shutdown", session.context);
+	assert.deepEqual(session.widgets[session.widgets.length - 1], ["Quota details", undefined]);
 }
 
 async function checkZeroAndShutdown(): Promise<void> {
@@ -380,8 +433,22 @@ async function checkZeroAndShutdown(): Promise<void> {
 	await shrinking.host.emit("session_start", shrinkSession.context);
 	await settle();
 	assert.equal(shrinkSession.widgets.length, 1);
+	const originalShrinkSetWidget = shrinkSession.context.ui.setWidget!;
+	let failClearOnce = true;
+	let clearFailureCount = 0;
+	shrinkSession.context.ui.setWidget = (key, lines) => {
+		if (failClearOnce && lines === undefined) {
+			failClearOnce = false;
+			clearFailureCount += 1;
+			throw new Error("temporary clear failure");
+		}
+		originalShrinkSetWidget(key, lines);
+	};
 	await shrinking.collector.refresh();
+	assert.equal(clearFailureCount, 1);
 	assert.deepEqual(lastStatus(shrinkSession), [KEY, undefined]);
+	assert.equal(shrinkSession.widgets.length, 1);
+	await shrinking.host.emit("session_shutdown", shrinkSession.context);
 	assert.deepEqual(shrinkSession.widgets[shrinkSession.widgets.length - 1], ["Quota details", undefined]);
 
 	let finishSlow: () => void = () => {};

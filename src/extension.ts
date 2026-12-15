@@ -61,6 +61,20 @@ function hostAccessOf(context: HostContext): HostAccess {
 	};
 }
 
+function clearRegisteredWidget(session: Session, context: HostContext): void {
+	const previousKey = session.widgetKey;
+	if (previousKey === undefined) return;
+	session.lastWidget = null;
+	try {
+		const setWidget = context.ui.setWidget;
+		if (setWidget === undefined) return;
+		setWidget.call(context.ui, previousKey, undefined);
+		session.widgetKey = undefined;
+	} catch {
+		// 消去失敗時は終了時や次回更新で再試行できるよう widgetKey を保持する
+	}
+}
+
 function renderWidget(session: Session, context: HostContext, snapshot: Snapshot, now: number): void {
 	if (session.mode !== "web") return;
 	const { config, options } = session;
@@ -71,25 +85,22 @@ function renderWidget(session: Session, context: HostContext, snapshot: Snapshot
 		details = undefined;
 	}
 	if (details === undefined) {
-		if (session.widgetKey === undefined) return;
-		const previousKey = session.widgetKey;
-		session.widgetKey = undefined;
-		session.lastWidget = undefined;
-		try {
-			context.ui.setWidget?.(previousKey, undefined);
-		} catch {
-			// ウィジェットが使えない画面でも要約は維持する
-		}
+		clearRegisteredWidget(session, context);
 		return;
 	}
 	const joined = details.lines.join("\n");
-	if (joined === session.lastWidget || context.ui.setWidget === undefined) return;
+	if (joined === session.lastWidget) return;
 	try {
-		context.ui.setWidget(details.key, details.lines);
+		const setWidget = context.ui.setWidget;
+		if (setWidget === undefined) {
+			clearRegisteredWidget(session, context);
+			return;
+		}
+		setWidget.call(context.ui, details.key, details.lines);
 		session.lastWidget = joined;
 		session.widgetKey = details.key;
 	} catch {
-		// ウィジェット障害で collector や要約を止めない
+		clearRegisteredWidget(session, context);
 	}
 }
 
@@ -140,22 +151,13 @@ function onShutdown(session: Session, context: HostContext): void {
 	session.unsubscribe?.();
 	session.unsubscribe = undefined;
 	session.options.timers.clearTimeout(session.turnTimer);
-	const previousKey = session.widgetKey;
-	session.widgetKey = undefined;
-	session.lastWidget = undefined;
 	session.context = undefined;
 	try {
 		context.ui.setStatus(STATUS_KEY, undefined);
 	} catch {
 		// 閉じる途中で画面がもう無いことがある
 	}
-	if (previousKey !== undefined) {
-		try {
-			context.ui.setWidget?.(previousKey, undefined);
-		} catch {
-			// 片方の消去が失敗してももう片方は完了させる
-		}
-	}
+	clearRegisteredWidget(session, context);
 }
 
 function statusLineNote(session: Session): string[] {
