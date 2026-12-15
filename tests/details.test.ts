@@ -332,31 +332,34 @@ test("OpenAI の limit_name がパスの形なら、実アダプターと正規�
 	const { openAiCodexAdapter } = await import("../src/providers/openai-codex.ts");
 	const { decoyToken, fakeContext } = await import("./support/fixtures.ts");
 	const usage = (usedPercent: number) => ({ used_percent: usedPercent, limit_window_seconds: 604_800, reset_after_seconds: 3_600 });
-	// ホーム配下の形は追跡ファイルの検査（T247）に掛からないよう実行時に組み立てる
-	const decoyPaths = [["", "home", "decoy", ".codex", "auth.json"].join("/"), "./secrets/token.txt", "../.config/decoy", "~/.codex/auth.json", "srv/decoy/state.json", "x/.hidden"];
 	const keptNames = ["Claude/GPT", "GPT-6 Astra <pro>"];
-	const body = {
-		rate_limit: null,
-		additional_rate_limits: [...decoyPaths, ...keptNames].map((name, index) => ({ limit_name: name, rate_limit: { primary_window: usage(index) } })),
+	const tableRows = async (decoyPaths: string[]) => {
+		const body = {
+			rate_limit: null,
+			additional_rate_limits: [...decoyPaths, ...keptNames].map((name, index) => ({ limit_name: name, rate_limit: { primary_window: usage(index) } })),
+		};
+		const { context } = fakeContext({ host: { hasProvider: () => true, apiKey: async () => decoyToken() }, request: async () => ({ status: 200, body: JSON.stringify(body) }) });
+		const result = await openAiCodexAdapter.fetch(context);
+		assert.equal(result.kind, "ok");
+		const windows = result.kind === "ok" ? result.windows : [];
+		const snapshot: Snapshot = { v: 1, providers: { "openai-codex": makeState({ windows }) } };
+		const table = buildDetailsTable(snapshot, configWith({ locale: "en", providers: ["openai-codex"] }), NAMES, NOW_AT);
+		assert.ok(table);
+		for (const line of table.lines) {
+			assert.ok(!/decoy|secrets|config|auth\.json|\.codex|\.hidden|state\.json|token\.txt/.test(line), line);
+		}
+		assert.ok(parseDetailsTable(table.lines, table.summary, table.key));
+		const rows = table.lines.slice(4);
+		assert.equal(rows.length, decoyPaths.length + keptNames.length);
+		assert.deepEqual(
+			rows.slice(decoyPaths.length).map((line) => line.split(" | ")[0]),
+			["  Week [Claude/GPT]", "  Week [GPT-6-Astra--pro-]"],
+		);
+		assert.ok(rows.slice(0, decoyPaths.length).every((line) => line.indexOf("  Week | ") === 0), rows.join("\n"));
 	};
-	const { context } = fakeContext({ host: { hasProvider: () => true, apiKey: async () => decoyToken() }, request: async () => ({ status: 200, body: JSON.stringify(body) }) });
-	const result = await openAiCodexAdapter.fetch(context);
-	assert.equal(result.kind, "ok");
-	const windows = result.kind === "ok" ? result.windows : [];
-	const snapshot: Snapshot = { v: 1, providers: { "openai-codex": makeState({ windows }) } };
-	const table = buildDetailsTable(snapshot, configWith({ locale: "en", providers: ["openai-codex"] }), NAMES, NOW_AT);
-	assert.ok(table);
-	const rows = table.lines.slice(4);
-	assert.equal(rows.length, 8);
-	for (const line of table.lines) {
-		assert.ok(!/decoy|secrets|\.codex|\.config|\.hidden|state\.json|token\.txt/.test(line), line);
-	}
-	assert.deepEqual(
-		rows.slice(6).map((line) => line.split(" | ")[0]),
-		["  Week [Claude/GPT]", "  Week [GPT-6-Astra--pro-]"],
-	);
-	assert.ok(rows.slice(0, 6).every((line) => line.indexOf("  Week | ") === 0), rows.join("\n"));
-	assert.ok(parseDetailsTable(table.lines, table.summary, table.key));
+	// ホーム配下の形は追跡ファイルの検査（T247）に掛からないよう実行時に組み立てる
+	await tableRows([["", "home", "decoy", ".codex", "auth.json"].join("/"), "./secrets/token.txt", "../.config/decoy", "~/.codex/auth.json", "srv/decoy/state.json", "x/.hidden"]);
+	await tableRows(["config/auth.json", "secrets/token.txt"]);
 });
 
 test("期限のない複数枠で、送信時点でも成立しない要約（最小枠で最小でない値、先頭枠で先頭でない値）の表は拒否し、期限のある枠が先に切れた可能性がある組み合わせは受理する", () => {
