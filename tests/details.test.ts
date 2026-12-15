@@ -328,7 +328,7 @@ test("T310 表示名と ID は登録4社と一致し、設定順が異なり各8
 	verifyMaxBoundaryLocale("ja", 86400);
 });
 
-test("T307 OpenAI の limit_name がパスの形なら、実アダプターと正規化を経ても内訳表にパスを出さず、通常のグループ名は残す", async () => {
+test("OpenAI の limit_name がパスの形なら、実アダプターと正規化を経ても内訳表にパスを出さず、通常のグループ名は残す", async () => {
 	const { openAiCodexAdapter } = await import("../src/providers/openai-codex.ts");
 	const { decoyToken, fakeContext } = await import("./support/fixtures.ts");
 	const usage = (usedPercent: number) => ({ used_percent: usedPercent, limit_window_seconds: 604_800, reset_after_seconds: 3_600 });
@@ -359,7 +359,7 @@ test("T307 OpenAI の limit_name がパスの形なら、実アダプターと�
 	assert.ok(parseDetailsTable(table.lines, table.summary, table.key));
 });
 
-test("T313 期限のない複数枠で、送信時点でも成立しない要約（最小枠で最小でない値、先頭枠で先頭でない値）の表は拒否し、期限のある枠が先に切れた可能性がある組み合わせは受理する", () => {
+test("期限のない複数枠で、送信時点でも成立しない要約（最小枠で最小でない値、先頭枠で先頭でない値）の表は拒否し、期限のある枠が先に切れた可能性がある組み合わせは受理する", () => {
 	const header = (ring: "lowest" | "first") => (ring === "lowest" ? "Ring: lowest remaining · Fade after 1800 seconds" : "Ring: first limit · Fade after 1800 seconds");
 	const tableWith = (summary: string, ring: "lowest" | "first", windows: string[]) => [summary, header(ring), "Limit [group] | Left | Reset (UTC)", "Claude · Checked 2026-12-14 09:00:00 UTC", ...windows];
 	const unknownBoth = ["  5h | 95% | —", "  Week | 46% | —"];
