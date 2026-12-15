@@ -366,22 +366,20 @@ export function parseTableWindowLine(line: string, words: typeof TABLE.en): BarW
 	return { kind, scope: limitMatch[2] || undefined, percent: percent.value, resetSec: reset.value };
 }
 
-// 送信時刻は分からないので、リセット時刻のある枠は送信時点で切れていた可能性を残す。
-// 期限のない枠だけは送信時点でも必ず候補だったため、選択規則に反する要約はここで拒否する
+export function selectedPercentAfter(windows: readonly BarWindow[], boundarySec: number, ring: string): number | null {
+	const live = windows.filter((window) => window.percent !== null && (window.resetSec === null || window.resetSec > boundarySec));
+	if (live.length === 0) return null;
+	return ring === "first" ? live[0].percent : Math.min.apply(null, live.map((window) => window.percent as number));
+}
+
+// 送信時刻は分からない。選ばれる値はリセット時刻を跨ぐときだけ変わるので、全枠が有効な時点と
+// 各リセット直後のどれかで要約の値が選ばれていれば受理する。現在時刻では判断しない
 export function shownPercentPossible(shown: number, provider: BarProvider, ring: string): boolean {
-	const windows = provider.windows;
-	if (ring === "lowest") {
-		const belowUnexpirable = windows.some((window) => window.percent !== null && window.resetSec === null && window.percent < shown);
-		return !belowUnexpirable && windows.some((window) => window.percent === shown);
+	const boundaries = [-Infinity];
+	for (const window of provider.windows) {
+		if (window.resetSec !== null) boundaries.push(window.resetSec);
 	}
-	let lastIndex = windows.length - 1;
-	for (let index = 0; index < windows.length; index++) {
-		if (windows[index].percent !== null && windows[index].resetSec === null) {
-			lastIndex = index;
-			break;
-		}
-	}
-	return windows.some((window, index) => index <= lastIndex && window.percent === shown);
+	return boundaries.some((boundarySec) => selectedPercentAfter(provider.windows, boundarySec, ring) === shown);
 }
 
 export function summaryTokenConsistent(value: string, provider: BarProvider, ring: string): boolean {
@@ -960,7 +958,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, shownPercentPossible, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, isQuotaCommandButton, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, selectedPercentAfter, shownPercentPossible, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, isQuotaCommandButton, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {
