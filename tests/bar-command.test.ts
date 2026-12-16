@@ -11,11 +11,18 @@ const NOW_SEC = 1_765_430_000;
 const WIRE = `qb1 lang=en ring=lowest stale=1800 | claude-code n=Claude s=ok t=${NOW_SEC - 180} 5h=95@${NOW_SEC + 16_380} wk=46@${NOW_SEC + 300_000} | gemini-app n=Gemini s=ok t=${NOW_SEC - 60} 5h=80@${NOW_SEC + 9000}`;
 const SUMMARY = "Quota: Claude 46% · Gemini 80%";
 
+function setQuotaCommandLabel(item: FakeNode, label: string): void {
+	const collapsed = label.trim().replace(/[\t\r\n ]+/g, " ");
+	item.setAttribute("title", `${collapsed} · /quota`);
+	item.setAttribute("aria-label", `${collapsed} (/quota)`);
+	item.textContent = collapsed;
+}
+
 function setup(label = WIRE) {
 	const dom = new FakeDom(NOW_SEC * 1000);
 	const other = dom.addStatusItem("git: main");
 	const item = dom.addCommandItem(label);
-	const after = dom.addCommandItem("Build");
+	const after = dom.addCommandItem("Build", "/build");
 	const state = installBar(dom.window as unknown as BarView);
 	const body = dom.document.body as FakeNode;
 	const ring = (id: string) => body.querySelector(`.pi-quota-bar [data-qb-provider="${id}"]`)!;
@@ -53,10 +60,10 @@ test("T275 同じ内容で scan を 2 回呼んでも、兄弟の span は 1 つ
 
 test("T276 ボタンの文字列が変わるとリングを描き直し、ワイヤ文字列でなくなると属性と兄弟の span を除く", () => {
 	const { item, rescan, ring, body } = setup();
-	item.textContent = WIRE.replace("wk=46", "wk=5");
+	setQuotaCommandLabel(item, WIRE.replace("wk=46", "wk=5"));
 	rescan();
 	assert.equal(ring("claude-code").getAttribute("data-qb-level"), "crit");
-	item.textContent = SUMMARY;
+	setQuotaCommandLabel(item, SUMMARY);
 	rescan();
 	assert.equal(item.hasAttribute("data-pi-quota-bar"), false);
 	assert.equal(body.querySelector(".pi-quota-bar"), null);

@@ -3,6 +3,7 @@ import type { Collector } from "./core/collector.ts";
 import type { QuotaConfig } from "./core/config.ts";
 import type { FileAccess } from "./core/files.ts";
 import type { HostContext, QuotaHost } from "./core/host.ts";
+import type { Snapshot } from "./core/model.ts";
 import { redact } from "./core/safety.ts";
 import type { HostAccess } from "./providers/adapter.ts";
 import { prepareStatusLine, statusLineCommand } from "./providers/claude-code.ts";
@@ -10,8 +11,8 @@ import type { StatusLineResult } from "./providers/claude-code.ts";
 import { syncPiWeb } from "./pi-web/auto.ts";
 import type { SyncResult } from "./pi-web/auto.ts";
 import { locatePiWeb, notFoundLines, patchPiWeb } from "./pi-web/sync.ts";
+import { buildDetailsTable } from "./view/details.ts";
 import { renderReport, summaryLine } from "./view/summary.ts";
-import { buildWire } from "./view/wire.ts";
 
 export interface ExtensionOptions {
 	files: FileAccess;
@@ -41,9 +42,11 @@ interface Session {
 	config: QuotaConfig;
 	problems: string[];
 	statusLine: StatusLineResult;
-	mode: "wire" | "summary" | "none";
+	mode: "web" | "summary" | "none";
 	context: HostContext | undefined;
 	lastStatus: string | undefined | null;
+	lastWidget: string | undefined | null;
+	widgetKey: string | undefined;
 	unsubscribe: (() => void) | undefined;
 	turnTimer: unknown;
 	webFailure: string | undefined;
@@ -58,27 +61,73 @@ function hostAccessOf(context: HostContext): HostAccess {
 	};
 }
 
-function statusText(session: Session): string | undefined {
+function clearRegisteredWidget(session: Session, context: HostContext): void {
+	const previousKey = session.widgetKey;
+	if (previousKey === undefined) return;
+	session.lastWidget = null;
+	try {
+		const setWidget = context.ui.setWidget;
+		if (setWidget === undefined) return;
+		setWidget.call(context.ui, previousKey, undefined);
+		session.widgetKey = undefined;
+	} catch {
+		// 消去失敗時は終了時や次回更新で再試行できるよう widgetKey を保持する
+	}
+}
+
+function renderWidget(session: Session, context: HostContext, snapshot: Snapshot, now: number): void {
+	if (session.mode !== "web") return;
 	const { config, options } = session;
-	const snapshot = options.collector().snapshot();
-	if (session.mode === "wire") return buildWire(snapshot, config, options.names);
-	return session.mode === "summary" ? summaryLine(snapshot, config, options.names, options.now()) : undefined;
+	let details: ReturnType<typeof buildDetailsTable>;
+	try {
+		details = buildDetailsTable(snapshot, config, options.names, now);
+	} catch {
+		details = undefined;
+	}
+	if (details === undefined) {
+		clearRegisteredWidget(session, context);
+		return;
+	}
+	const joined = details.lines.join("\n");
+	if (joined === session.lastWidget) return;
+	try {
+		const setWidget = context.ui.setWidget;
+		if (setWidget === undefined) {
+			clearRegisteredWidget(session, context);
+			return;
+		}
+		setWidget.call(context.ui, details.key, details.lines);
+		session.lastWidget = joined;
+		session.widgetKey = details.key;
+	} catch {
+		clearRegisteredWidget(session, context);
+	}
 }
 
 function render(session: Session): void {
-	const text = statusText(session);
-	if (session.context === undefined || text === session.lastStatus) return;
-	session.lastStatus = text;
-	session.context.ui.setStatus(STATUS_KEY, text);
+	const context = session.context;
+	if (context === undefined) return;
+	const { config, options } = session;
+	const now = options.now();
+	const snapshot = options.collector().snapshot();
+	const text = session.mode === "none" ? undefined : summaryLine(snapshot, config, options.names, now);
+	if (text !== session.lastStatus) {
+		session.lastStatus = text;
+		context.ui.setStatus(STATUS_KEY, text);
+	}
+	renderWidget(session, context, snapshot, now);
 }
 
 function onSessionStart(session: Session, context: HostContext): void {
 	if (!context.hasUI) return;
 	session.context = context;
+	session.lastStatus = null;
+	session.lastWidget = null;
+	session.widgetKey = undefined;
 	const notify = (message: string, type: "info" | "warning") => context.ui.notify(message, type);
 	const result: SyncResult = syncPiWeb({ files: session.options.files, piWebDirectory: session.options.piWebDirectory, config: session.config, notify, warned: session.warned });
 	session.webFailure = result === "failed" ? "Pi Web: could not add the ring script; the status line shows a summary instead (try /quota web apply)" : undefined;
-	session.mode = result === "ready" ? "wire" : session.config.statusText ? "summary" : "none";
+	session.mode = result === "ready" ? "web" : session.config.statusText ? "summary" : "none";
 	const collector = session.options.collector();
 	collector.setHost(hostAccessOf(context));
 	session.unsubscribe?.();
@@ -102,12 +151,13 @@ function onShutdown(session: Session, context: HostContext): void {
 	session.unsubscribe?.();
 	session.unsubscribe = undefined;
 	session.options.timers.clearTimeout(session.turnTimer);
+	session.context = undefined;
 	try {
 		context.ui.setStatus(STATUS_KEY, undefined);
 	} catch {
 		// 閉じる途中で画面がもう無いことがある
 	}
-	session.context = undefined;
+	clearRegisteredWidget(session, context);
 }
 
 function statusLineNote(session: Session): string[] {
@@ -162,7 +212,7 @@ export function createExtension(options: ExtensionOptions): (host: QuotaHost) =>
 			return;
 		}
 		const statusLine = prepareStatusLine(options.environment, { config, execPath: options.execPath, sinkPath: options.sinkPath });
-		const session: Session = { options, config, problems, statusLine, mode: "none", context: undefined, lastStatus: null, unsubscribe: undefined, turnTimer: undefined, webFailure: undefined, warned: new Set() };
+		const session: Session = { options, config, problems, statusLine, mode: "none", context: undefined, lastStatus: null, lastWidget: null, widgetKey: undefined, unsubscribe: undefined, turnTimer: undefined, webFailure: undefined, warned: new Set() };
 		host.on("session_start", (_event, context) => onSessionStart(session, context));
 		host.on("turn_end", (_event, context) => onTurnEnd(session, context));
 		host.on("session_shutdown", (_event, context) => onShutdown(session, context));

@@ -3,6 +3,7 @@ export interface HostContext {
 	hasUI: boolean;
 	ui: {
 		setStatus(key: string, text: string | undefined): void;
+		setWidget?(key: string, content: string[] | undefined): void;
 		notify(message: string, type?: "info" | "warning" | "error"): void;
 	};
 	modelRegistry?: {

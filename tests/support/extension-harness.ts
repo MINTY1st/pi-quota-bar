@@ -1,5 +1,5 @@
 // 拡張を偽の Pi で動かすための道具。ホスト・セッションの ctx・collector・時計を偽物にする
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createExtension } from "../../src/extension.ts";
 import type { ExtensionOptions } from "../../src/extension.ts";
 import { createCollector } from "../../src/core/collector.ts";
@@ -8,7 +8,7 @@ import type { Snapshot } from "../../src/core/model.ts";
 import type { AdapterResult, QuotaAdapter } from "../../src/providers/adapter.ts";
 import { configWith, HOME, memoryFiles, NOW, STATE } from "./fixtures.ts";
 
-export const PI_WEB = join("/", "pi-web");
+export const PI_WEB = resolve("/", "pi-web");
 export const LAYOUT = join(PI_WEB, ".next", "static", "chunks", "app", "layout-abc.js");
 export const CHUNK = "(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[7177],{}]);";
 
@@ -28,21 +28,43 @@ export function fakeHost() {
 	};
 }
 
-export function fakeSession(options: { hasUI?: boolean; token?: string; providers?: string[]; failStatus?: boolean } = {}) {
+export type UiEvent =
+	| { method: "setStatus"; key: string; text: string | undefined }
+	| { method: "setWidget"; key: string; lines: string[] | undefined };
+
+export function fakeSession(options: { hasUI?: boolean; token?: string; providers?: string[]; failStatus?: boolean; failWidget?: boolean; withoutWidget?: boolean } = {}) {
 	const statuses: Array<[string, string | undefined]> = [];
+	const widgets: Array<[string, string[] | undefined]> = [];
+	const events: UiEvent[] = [];
 	const notices: Array<[string, string | undefined]> = [];
+	const ui: {
+		setStatus(key: string, text: string | undefined): void;
+		setWidget?(key: string, content: string[] | undefined): void;
+		notify(message: string, type?: string): void;
+	} = {
+		setStatus: (key: string, text: string | undefined) => {
+			if (options.failStatus) throw new Error("the UI is gone");
+			statuses.push([key, text]);
+			events.push({ method: "setStatus", key, text });
+		},
+		notify: (message: string, type?: string) => void notices.push([message, type]),
+	};
+	if (!options.withoutWidget) {
+		ui.setWidget = (key: string, content: string[] | undefined) => {
+			if (options.failWidget) throw new Error("widget UI failed");
+			const copy = content === undefined ? undefined : [...content];
+			widgets.push([key, copy]);
+			events.push({ method: "setWidget", key, lines: copy });
+		};
+	}
 	return {
 		statuses,
+		widgets,
+		events,
 		notices,
 		context: {
 			hasUI: options.hasUI ?? true,
-			ui: {
-				setStatus: (key: string, text: string | undefined) => {
-					if (options.failStatus) throw new Error("the UI is gone");
-					statuses.push([key, text]);
-				},
-				notify: (message: string, type?: string) => void notices.push([message, type]),
-			},
+			ui,
 			modelRegistry: {
 				getProvider: (id: string) => ((options.providers ?? ["claude-code", "gemini-app"]).includes(id) ? { id } : undefined),
 				getApiKeyForProvider: async () => options.token,

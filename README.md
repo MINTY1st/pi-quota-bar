@@ -1,6 +1,6 @@
 # pi-quota-bar
 
-A [Pi](https://github.com/earendil-works/pi) extension that shows how much usage quota is left for Claude Code, Gemini App, Antigravity and OpenAI (the Codex limits of a ChatGPT plan). In Pi Web it draws one ring per provider at the right of the `timeline` / `reports` buttons at the bottom of the page. A ring shows the remaining share of the tightest limit; hovering or clicking it opens a panel with every limit (5-hour, weekly and per-model windows), a bar for each, the time until it resets, and how long ago the data was fetched. In the terminal, and wherever the rings cannot be drawn, the status line shows one line such as `Quota: Claude 46% · Gemini 60% · Antigravity 23% · OpenAI 66%`.
+A [Pi](https://github.com/earendil-works/pi) extension that shows how much usage quota is left for Claude Code, Gemini App, Antigravity and OpenAI (the Codex limits of a ChatGPT plan). In Pi Web it draws one ring per provider at the right of the `timeline` / `reports` buttons at the bottom of the page, alongside a collapsed `Quota details` (`残量の内訳` in Japanese) widget button with the full table of limits. A ring shows the remaining share of the tightest limit; hovering or clicking it opens a panel with every limit (5-hour, weekly and per-model windows), a bar for each, the time until it resets, and how long ago the data was fetched. In the terminal, and in Pi Web tabs where the ring script is not running, the status line shows one line such as `Quota: Claude 46% · Gemini 60% · Antigravity 23% · OpenAI 66%`.
 
 A ring turns yellow at 25% or less and red at 10% or less, and fades when its data is older than `staleAfterSec` or could not be refreshed.
 
@@ -48,13 +48,14 @@ Set `claudeCode.autoStatusLine` to `false` to stop the automatic setting.
 
 ## Pi Web
 
-When Pi runs inside [Pi Web](https://www.npmjs.com/package/@agegr/pi-web), the extension adds one small script to Pi Web's `layout-*.js` chunk at the start of a session, between `/* pi-quota-bar:start */` and `/* pi-quota-bar:end */`. The script turns the extension's status item into rings. After the first time, reload the page without cache (Ctrl+Shift+R).
+When Pi runs inside [Pi Web](https://www.npmjs.com/package/@agegr/pi-web), the extension adds one small script to Pi Web's `layout-*.js` chunk on disk at the start of a session, between `/* pi-quota-bar:start */` and `/* pi-quota-bar:end */`. It publishes the short summary under `command:/quota` and registers a `Quota details` (`残量の内訳` when `locale` is `"ja"`) widget in the status shelf. Because the table always has at least four lines, Pi Web leaves it collapsed initially instead of opening it in place of two- or three-line widgets such as `timeline`; clicking `Quota details` shows every provider's status, limit windows, percentages and UTC timestamps whether or not the ring script is active. The `Quota details` button remains available while the rings are shown.
 
-- `/quota web remove` removes the script; `/quota web status` tells whether it is there.
-- Updating Pi Web replaces the chunk and drops the script. The next session adds it again.
+- Pi Web serves `/_next/static/chunks/app/layout-*.js` with `Cache-Control: public, max-age=31536000, immutable`, and its Service Worker (`sw.js`) caches `/_next/static/` cache-first. A browser tab opened before the script was written to disk—such as right after installing or updating Pi Web—keeps running the cached unpatched chunk across normal reloads, and a tab holding an older patched chunk after an extension update may not parse the new table. Those tabs show the `command:/quota` button with the short summary and the `Quota details` widget button, never raw wire text. Tabs running the current patched chunk hide the `command:/quota` button and draw the rings beside it. Reload without cache (`Ctrl+Shift+R`) to load the updated chunk and switch a cached tab from the text summary to the rings.
+- `/quota web remove` removes the script from disk; `/quota web status` checks whether the script block is installed in `layout-*.js` on disk (not whether an already-open browser tab has loaded it).
+- Updating Pi Web replaces the chunk on disk and drops the script. The next session adds it again; open tabs show the short summary until reloaded without cache (`Ctrl+Shift+R`).
 - It can be used together with [`pi-todo-timeline`](https://www.npmjs.com/package/@minty1st/pi-todo-timeline), which adds its own script to the same chunk. Each extension keeps its block in place, so they do not rewrite each other.
-- Pi Web shows extension statuses only for an open session. The extension publishes its status under the key `command:/quota`, which Pi Web draws as a button that sends `/quota`; the script hides that button and puts the rings right after it. Pi Web 0.22 and later keep only such command buttons when another extension sets a custom footer (`ctx.ui.setFooter`), so the rings stay. A custom footer that prints every extension status (`footerData.getExtensionStatuses()`) also prints the raw `qb1 …` text; have it skip the `command:/quota` key.
-- Set `webPatch` to `false` to never add the script. The status line then shows the one-line summary.
+- Pi Web shows extension statuses only for an open session. The extension publishes its status under the key `command:/quota`, which Pi Web draws as a button that sends `/quota`; the script hides that button and puts the rings right after it. Pi Web 0.22 and later keep such command buttons in the shelf when another extension sets a custom footer (`ctx.ui.setFooter`), so the rings stay. Because `command:/quota` carries the short human-readable summary, a custom footer that prints every extension status (`footerData.getExtensionStatuses()`) simply repeats that short summary and does not need to skip `command:/quota`.
+- Set `webPatch` to `false` to never add the script or the `Quota details` widget; the status line then shows the one-line summary when `statusText` is `true`. When `webPatch` is `true` and the Pi Web patch on disk is ready, `command:/quota` is sent even if `statusText` is `false` because the ring script needs that button in the shelf (so an unpatched cached tab still shows the short summary).
 
 ## `/quota` and the CLI
 
@@ -88,7 +89,7 @@ The settings file is `$PI_QUOTA_BAR_CONFIG`, else `$XDG_CONFIG_HOME/pi-quota-bar
 | `staleAfterSec` | 60–86400 | `1800` | Data older than this fades the ring |
 | `ring` | `"lowest"` \| `"first"` | `"lowest"` | The ring shows the lowest window, or the first one |
 | `webPatch` | boolean | `true` | Add the script to Pi Web at session start |
-| `statusText` | boolean | `true` | Show the one-line summary where rings cannot be drawn |
+| `statusText` | boolean | `true` | Show the one-line summary where rings cannot be drawn (in Pi Web with `webPatch` ready, `command:/quota` is still sent as the anchor for the rings) |
 | `claudeCode.autoStatusLine` | boolean | `true` | Set `PI_CLAUDE_CODE_STATUS_LINE_COMMAND` to the sink when it is not set |
 | `geminiApp.packageDir` | absolute path \| null | `null` | Where `pi-gemini-app` is; `null` searches `PI_GEMINI_APP_DIR` and Pi's npm folder |
 | `antigravity.command` | string | `"agy"` | Command name or absolute path of `agy` |
@@ -106,9 +107,9 @@ State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`,
 - **Received:** the Gemini App token from Pi (kept in a local variable and passed only to `pi-gemini-app`'s quota function), the OpenAI (`openai-codex`) token from Pi (kept in a local variable and sent only in the `Authorization` header of the usage request; the ChatGPT account ID is read from the token and sent as `chatgpt-account-id`, as Codex CLI does), and Claude Code's status line input (the sink keeps only `rate_limits` numbers; session ID, paths, model and cost are dropped).
 - **Written:** the two state files (percentages, times, window kinds, error codes) and the fixed Pi Web script. Neither contains paths, accounts, tokens or session IDs.
 - **Network:** the only request the extension makes itself is the OpenAI usage request above, to one fixed URL, without following redirects, with a 12-second limit and a 256 KB limit on the answer. Only the limit numbers, their reset times and the names of per-model limits (shortened to 24 characters) are kept; the plan, account and e-mail fields of the answer are dropped. Gemini App is queried by `pi-gemini-app`; Antigravity by `agy`. Set `providers` without `openai-codex` to turn the request off.
-- **Errors** are carried as short codes such as `AGY_TIMEOUT`; messages and stderr of the sources are discarded. Output of `/quota` and the CLI is also passed through a filter that masks token-shaped strings.
+- **Errors** are carried as short codes such as `AGY_TIMEOUT`; messages and stderr of the sources are discarded. Output of `/quota`, the Pi Web `Quota details` table and the CLI is also passed through a filter that masks token-shaped strings.
 - **Commands** run without a shell, with fixed arguments.
-- **The Pi Web script** reads only the status text, accepts a strict character set and escapes every value before it reaches the page.
+- **The Pi Web script** reads only the `command:/quota` summary button in the same `.extension-status-shelf` and the `lines` of its own matching `Quota details` (`残量の内訳`) widget slot through the shelf element's internal `__reactProps$` data property (retaining legacy `qb1 …` parsing only for compatibility). It does not walk React Fiber, read other widgets or footer elements, inspect URLs, cookies or browser storage, click triggers automatically, or make network requests. It validates every line against a fixed grammar and escapes every value before inserting HTML into the page.
 
 ## Adding a provider
 
@@ -118,7 +119,7 @@ State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`,
 
 ## Limitations
 
-- The rings depend on Pi Web's class names (`.extension-status-item`, `.extension-status-command`) and its `command:` status keys (verified with Pi Web 0.20.0, 0.22.0 and 0.22.1, with and without a custom footer). If they change, the raw status text (`qb1 …`) shows instead; `/quota` keeps working.
+- The rings depend on Pi Web's status shelf classes (`.extension-status-shelf`, `.extension-status-item`, `.extension-status-command`, `.extension-widget-triggers`), its `command:` status keys, and the internal `__reactProps$` widget array shape on the shelf element (verified with Pi Web 0.20.0, 0.22.0 and 0.22.1, with and without a custom footer; in Pi Web 0.20.0 `setFooter` is a no-op). If Pi Web or React changes those internals, the script stops drawing rings without probing other paths, and the shelf falls back to the `command:/quota` short summary button and the manually expandable `Quota details` widget; `/quota` keeps working.
 - OpenAI relies on ChatGPT's usage endpoint, which is not a documented public API (verified with a ChatGPT Plus account in December 2026). If it changes, OpenAI shows an error code such as `CODEX_HTTP_404` or `CODEX_UNPARSEABLE` and the other providers continue. `show --refresh` in the CLI runs without Pi, so it keeps the last OpenAI value fetched inside Pi.
 - Gemini App relies on internal functions of `pi-gemini-app` (verified with 0.1.17). If they change, Gemini App shows `GEMINI_INCOMPATIBLE` and the other providers continue.
 - Per-model windows (for example a separate weekly limit for one model) appear only when the source reports them.
@@ -140,7 +141,7 @@ node scripts/verify.mjs run    # end-to-end checks: sink, extension, cli, patch,
 node scripts/verify.mjs run patch
 ```
 
-`verify.mjs run` uses a temporary home, config and state directory, a fake `agy`, a fake `pi-gemini-app`, a fake OpenAI usage answer (in place of `fetch`), a fake Pi Web and a fake DOM, and makes no network requests. Setting `PI_QUOTA_BAR_VERIFY_BREAK=<check>` makes one expectation of that check fail on purpose, to confirm that failures are reported.
+`verify.mjs run` uses a temporary home, config and state directory, a fake `agy`, a fake `pi-gemini-app`, a fake OpenAI usage answer (in place of `fetch`), a fake Pi Web and a fake DOM (replaying extension output into both a cached unpatched chunk tab and a patched current tab), and makes no network requests. Setting `PI_QUOTA_BAR_VERIFY_BREAK=<check>` makes one expectation of that check fail on purpose, to confirm that failures are reported.
 
 ## Publishing
 
