@@ -1,7 +1,7 @@
 // 残量の型と正規化。アダプタの結果も、ディスクから読んだ値も、必ずここを通す
 import { safeCode } from "./safety.ts";
 
-export type WindowKind = "5h" | "d" | "wk" | "mo" | "x";
+export type WindowKind = "5h" | "d" | "wk" | "wke" | "mo" | "x";
 export interface QuotaWindow {
 	kind: WindowKind;
 	/** モデルやグループの名前。無ければ全体の枠 */
@@ -30,7 +30,7 @@ export interface Snapshot {
 	providers: Record<string, ProviderState>;
 }
 
-export const WINDOW_KINDS: readonly WindowKind[] = ["5h", "d", "wk", "mo", "x"];
+export const WINDOW_KINDS: readonly WindowKind[] = ["5h", "d", "wk", "wke", "mo", "x"];
 export const PROVIDER_ID = /^[a-z][a-z0-9-]{1,23}$/;
 const MAX_WINDOWS = 8;
 const MAX_PROVIDERS = 8;
@@ -55,7 +55,7 @@ function normalizeWindow(input: Record<string, unknown>): QuotaWindow {
 	const percent = input.remainingPercent;
 	return {
 		kind,
-		scope: normalizeScope(input.scope),
+		scope: kind === "wke" ? undefined : normalizeScope(input.scope),
 		remainingPercent: isFiniteNumber(percent) ? Math.min(100, Math.max(0, percent)) : null,
 		resetsAt: positiveOrNull(input.resetsAt),
 		active: input.active !== false,
@@ -91,4 +91,13 @@ export function normalizeSnapshot(input: unknown): Snapshot {
 	const providers: Record<string, ProviderState> = {};
 	for (const [id, state] of entries.slice(0, MAX_PROVIDERS)) providers[id] = normalizeProvider(state as Record<string, unknown>);
 	return { v: 1, providers };
+}
+
+/** 設定が異なるプロセスや、推定を通常の枠として扱う旧版に渡さない。 */
+export function withoutEstimates(snapshot: Snapshot): Snapshot {
+	const providers = Object.fromEntries(Object.entries(snapshot.providers).map(([id, state]) => {
+		const windows = state.windows.filter((window) => window.kind !== "wke");
+		return [id, { ...state, windows }];
+	}));
+	return { ...snapshot, providers };
 }
