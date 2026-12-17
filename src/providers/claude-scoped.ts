@@ -47,3 +47,33 @@ export function profileTag(environment: Record<string, string | undefined>): str
 	const directory = environment.PI_CLAUDE_CODE_CONFIG_DIR ?? environment.CLAUDE_CONFIG_DIR ?? "";
 	return createHash("sha256").update(directory).digest("hex").slice(0, 16);
 }
+
+export const CLAUDE_SCOPED_STATE_FILE = "claude-code-scoped.json";
+
+export const MAX_SCOPED_BYTES = 64 * 1024;
+
+type Update = Exclude<Decision, { action: "keep" }>;
+
+function currentState(text: string | undefined, profile: string, now: number) {
+	if (text === undefined) return undefined;
+	try {
+		const state: unknown = JSON.parse(text);
+		if (!isObject(state) || state.v !== 1 || state.profile !== profile || !validTime(state.observedAt, now)) return undefined;
+		return { observedAt: state.observedAt, limit: state.limit };
+	} catch {
+		return undefined;
+	}
+}
+
+export function shouldWriteScoped(decision: Decision, text: string | undefined, profile: string, now: number): boolean {
+	if (decision.action === "keep") return false;
+	const current = currentState(text, profile, now);
+	if (decision.action === "clear") return current !== undefined && current.limit !== null;
+	// 並列の長い応答が、先に完了した新しい観測や欠測を戻さないようにする。
+	return current === undefined || current.observedAt <= decision.state.observedAt;
+}
+
+export function scopedStateText(decision: Update, profile: string, now: number): string {
+	const state = decision.action === "record" ? decision.state : { v: 1, observedAt: now, limit: null };
+	return JSON.stringify({ ...state, profile }) + "\n";
+}

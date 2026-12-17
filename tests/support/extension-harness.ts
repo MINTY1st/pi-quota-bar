@@ -22,8 +22,8 @@ export function fakeHost() {
 		commands,
 		on: (event: string, handler: Handler) => void handlers.set(event, [...(handlers.get(event) ?? []), handler]),
 		registerCommand: (name: string, options: { description: string; handler: (argumentText: string, context: unknown) => Promise<void> }) => void commands.set(name, options),
-		async emit(event: string, context: unknown) {
-			for (const handler of handlers.get(event) ?? []) await handler({ type: event }, context);
+		async emit(event: string, context: unknown, payload: object = {}) {
+			for (const handler of handlers.get(event) ?? []) await handler({ type: event, ...payload }, context);
 		},
 	};
 }
@@ -126,6 +126,7 @@ export function harness(overrides: HarnessOptions = {}) {
 	const environment = overrides.environment ?? {};
 	const options: ExtensionOptions = {
 		files,
+		stateDirectory: STATE,
 		loadConfig: () => ({ config, problems: overrides.problems ?? [] }),
 		now: () => clock.now,
 		environment,
@@ -147,7 +148,7 @@ export function harness(overrides: HarnessOptions = {}) {
 		}
 		await settle();
 	};
-	return { host, files, clock, collector, adapters, environment, options, advance, disk };
+	return { host, files, clock, collector, adapters, environment, options, advance, disk, timers: scheduled.timers };
 }
 
 /** 取得の Promise が落ち着くまで待つ */

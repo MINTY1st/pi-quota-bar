@@ -67,6 +67,7 @@ function extensionWith(state: string) {
 	const host = fakeHost();
 	createExtension({
 		files,
+		stateDirectory: state,
 		loadConfig: () => ({ config, problems: [] }),
 		now: () => NOW,
 		environment: {},
