@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { QuotaWindow } from "../core/model.ts";
 
 export const SCOPED_DIAGNOSTIC_TYPE = "claude-code.scoped-weekly-limit";
 const FABLE = /^claude-fable-[a-z0-9.-]+$/;
@@ -76,4 +77,22 @@ export function shouldWriteScoped(decision: Decision, text: string | undefined, 
 export function scopedStateText(decision: Update, profile: string, now: number): string {
 	const state = decision.action === "record" ? decision.state : { v: 1, observedAt: now, limit: null };
 	return JSON.stringify({ ...state, profile }) + "\n";
+}
+
+interface Conditions {
+	profile: string;
+	now: number;
+	staleAfterSec: number;
+	windows: QuotaWindow[];
+}
+
+export function scopedWindowOf(text: string | undefined, conditions: Conditions): QuotaWindow | undefined {
+	if (conditions.windows.some((window) => window.kind === "wk" && window.scope?.startsWith("Fable"))) return undefined;
+	const state = currentState(text, conditions.profile, conditions.now);
+	if (!state || !isObject(state.limit)) return undefined;
+	if (conditions.now - state.observedAt > conditions.staleAfterSec * 1000) return undefined;
+	const { used, resetsAt } = state.limit;
+	if (state.limit.window !== "7d_oi" || !inRange(used, 100)) return undefined;
+	if (!validReset(resetsAt, state.observedAt) || resetsAt * 1000 <= conditions.now) return undefined;
+	return { kind: "wke", scope: undefined, remainingPercent: 100 - used, resetsAt: resetsAt * 1000, active: true };
 }
