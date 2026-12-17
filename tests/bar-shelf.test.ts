@@ -892,3 +892,40 @@ test("T376 印以外のウィジェット変更、イベントの発火や横取
 	assert.deepEqual(dom.warnings, []);
 	assert.deepEqual(tripped, []);
 });
+
+test("T377 内訳を隠しても小窓のホバー・フォーカス・固定・切替・解除・30秒更新を保ち、Esc は見ない", () => {
+	const { dom, controller, shelf, trigger, install } = detailsShelf(new FakeDom(NOW_AT + 30_000));
+	controller.setWidget("timeline", ["entry"]);
+	install();
+	const body = dom.document.querySelector("body")!;
+	const popover = () => dom.document.querySelector("#pi-quota-bar-popover");
+	const claude = shelf.querySelector('[data-qb-provider="claude-code"]')!;
+	const gemini = shelf.querySelector('[data-qb-provider="gemini-app"]')!;
+	assert.equal(trigger.getAttribute(HIDDEN), "1");
+	for (const [enter, leave] of [["mouseover", "mouseout"], ["focusin", "focusout"]]) {
+		dom.dispatch(enter, claude);
+		assert.equal(popover()?.getAttribute("aria-label"), "Claude");
+		dom.dispatch(leave, claude, body);
+		dom.advance(150);
+		assert.equal(popover(), null);
+	}
+	dom.dispatch("click", claude);
+	dom.dispatch("mouseout", claude, body);
+	dom.dispatch("click", shelf.querySelectorAll(".extension-widget-trigger")[1]!);
+	dom.advance(29_699);
+	assert.equal(claude.getAttribute("aria-expanded"), "true");
+	assert.match(popover()!.textContent, /3m ago.*Fable Week72%/);
+	dom.advance(1);
+	assert.match(popover()!.textContent, /4m ago.*Fable Week72%/);
+	dom.dispatch("click", gemini);
+	assert.equal(popover()?.getAttribute("aria-label"), "Gemini");
+	assert.equal(claude.getAttribute("aria-expanded"), "false");
+	dom.dispatch("click", gemini);
+	assert.equal(popover(), null);
+	dom.dispatch("click", claude);
+	assert.ok(popover());
+	dom.dispatch("click", body);
+	assert.equal(popover(), null);
+	assert.equal(trigger.getAttribute(HIDDEN), "1");
+	assert.deepEqual(dom.listenerTypes(), ["click", "focusin", "focusout", "mouseout", "mouseover"]);
+});
