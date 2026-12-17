@@ -1,10 +1,10 @@
 # pi-quota-bar
 
-A [Pi](https://github.com/earendil-works/pi) extension that shows how much usage quota is left for Claude Code, Gemini App, Antigravity and OpenAI (the Codex limits of a ChatGPT plan). In Pi Web it draws one ring per provider at the right of the `timeline` / `reports` buttons at the bottom of the page, alongside a collapsed `Quota details` (`残量の内訳` in Japanese) widget button with the full table of limits. A ring shows the remaining share of the tightest limit; hovering or clicking it opens a panel with every limit (5-hour, weekly and per-model windows), a bar for each, the time until it resets, and how long ago the data was fetched. In the terminal, and in Pi Web tabs where the ring script is not running, the status line shows one line such as `Quota: Claude 46% · Gemini 60% · Antigravity 23% · OpenAI 66%`.
+A [Pi](https://github.com/earendil-works/pi) extension that shows how much usage quota is left for Claude Code, Gemini App, Antigravity and OpenAI (the Codex limits of a ChatGPT plan). In Pi Web it draws one ring per provider at the right of the `timeline` / `reports` buttons at the bottom of the page, alongside a collapsed `Quota details` (`残量の内訳` in Japanese) widget button with the full table of limits. A ring shows the remaining share of the tightest reported limit; hovering or clicking it opens a panel with every limit (5-hour, weekly and per-model windows), a bar for each, the time until it resets, and how long ago the data was fetched. In the terminal, and in Pi Web tabs where the ring script is not running, the status line shows one line such as `Quota: Claude 46% · Gemini 60% · Antigravity 23% · OpenAI 66%`.
 
 A ring turns yellow at 25% or less and red at 10% or less, and fades when its data is older than `staleAfterSec` or could not be refreshed.
 
-<img src="https://raw.githubusercontent.com/MINTY1st/pi-quota-bar/main/docs/claude-code.png" alt="Pi Web's status bar with three rings at the bottom right; hovering the Claude ring opens a panel with the 5-hour, weekly and per-model weekly limits, a bar and the time until reset for each" width="400"> <img src="https://raw.githubusercontent.com/MINTY1st/pi-quota-bar/main/docs/antigravity.png" alt="The panel of the Antigravity ring: Gemini and Claude/GPT limits for 5 hours and a week; the Claude/GPT weekly bar is yellow at 22%" width="400">
+<img src="https://raw.githubusercontent.com/MINTY1st/pi-quota-bar/main/docs/claude-code.png" alt="Pi Web's status bar with three rings at the bottom right; hovering the Claude ring opens a panel showing a bar and the time until reset for each limit" width="400"> <img src="https://raw.githubusercontent.com/MINTY1st/pi-quota-bar/main/docs/antigravity.png" alt="The panel of the Antigravity ring: Gemini and Claude/GPT limits for 5 hours and a week; the Claude/GPT weekly bar is yellow at 22%" width="400">
 
 The panels of Claude Code and Antigravity in Pi Web. The yellow arc on the Antigravity ring is its weekly Claude/GPT limit, at 22%.
 
@@ -45,6 +45,18 @@ printf '%s' "$input" | your-own-status-line
 ```
 
 Set `claudeCode.autoStatusLine` to `false` to stop the automatic setting.
+
+### Fable weekly limit (estimate)
+
+After a successful Fable response, look for **Fable week (estimate)** (`Fable週（推定）` in Japanese) in `/quota`, the Claude ring's panel and `Quota details`. This requires a version of `pi-claude-code-tui` that includes the scoped weekly diagnostic in TUI responses. The estimate never affects the ring or the one-line summary.
+
+**Why an estimate?** In one comparison on one account at one point in time, the usage and reset values from the `7d_oi` response headers matched the Fable row in Claude Code 2.1.337's `/usage`, distinct from the overall week. This was not independent confirmation: we could not tell whether `/usage` fetched fresh data or used a local copy. These headers are undocumented. Their model, units and availability may change.
+
+- Only a new Fable response updates the estimate. It reflects usage at the start of the response, so usage during the turn or in another app or device may not appear until the next Fable response.
+- A missing or invalid diagnostic on a successful Fable response clears the estimate rather than showing 0%. The row also requires current Claude status line data and a matching configuration directory. If the source reports a Fable weekly limit directly, that limit takes precedence.
+- Refreshes drop the row at reset or once the observation is older than `staleAfterSec` (default 30 minutes). If Pi stops refreshing, an open tab's panel can retain it for `staleAfterSec` after the last Claude check, up to about twice `staleAfterSec` from observation. The CLI's `show` without `--refresh` omits the estimate because it is not stored in `snapshot.json`.
+- This feature adds no network request, `/usage` command, background process or read of credentials, Claude Code settings or caches. It uses only one diagnostic from Pi's response message. See [Privacy and security](#privacy-and-security) for local storage and account isolation.
+- After an update, a Pi Web tab running the old script may fall back to the summary button and `Quota details`. Reload without cache (`Ctrl+Shift+R`) to restore the rings.
 
 ## Pi Web
 
@@ -99,13 +111,13 @@ The settings file is `$PI_QUOTA_BAR_CONFIG`, else `$XDG_CONFIG_HOME/pi-quota-bar
 { "locale": "ja", "providers": ["claude-code", "antigravity"], "refreshIntervalSec": 600 }
 ```
 
-State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`, else `~/.local/state/pi-quota-bar` (directory `0700`, files `0600`): `claude-code.json` (written by the sink) and `snapshot.json` (shared between Pi processes so that they do not query twice).
+State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`, else `~/.local/state/pi-quota-bar` (directory `0700`, files `0600`): `claude-code.json` (written by the sink), `claude-code-scoped.json` (the optional Fable estimate) and `snapshot.json` (shared between Pi processes so that they do not query twice).
 
 ## Privacy and security
 
 - **Never read:** `auth.json`, Claude Code credentials, cookies, browser storage.
-- **Received:** the Gemini App token from Pi (kept in a local variable and passed only to `pi-gemini-app`'s quota function), the OpenAI (`openai-codex`) token from Pi (kept in a local variable and sent only in the `Authorization` header of the usage request; the ChatGPT account ID is read from the token and sent as `chatgpt-account-id`, as Codex CLI does), and Claude Code's status line input (the sink keeps only `rate_limits` numbers; session ID, paths, model and cost are dropped).
-- **Written:** the two state files (percentages, times, window kinds, error codes) and the fixed Pi Web script. Neither contains paths, accounts, tokens or session IDs.
+- **Received:** the Gemini App token from Pi (kept in a local variable and passed only to `pi-gemini-app`'s quota function), the OpenAI (`openai-codex`) token from Pi (kept in a local variable and sent only in the `Authorization` header of the usage request; the ChatGPT account ID is read from the token and sent as `chatgpt-account-id`, as Codex CLI does), and Claude Code's status line input (the sink keeps only `rate_limits` numbers; session ID, paths, model and cost are dropped). On `turn_end`, the extension reads only the `claude-code.scoped-weekly-limit` diagnostic from the assistant message diagnostics.
+- **Written:** three state files and the fixed Pi Web script. `claude-code.json` and `snapshot.json` hold reported limits, times, window kinds and status information. `claude-code-scoped.json` holds a version, observation time, the `7d_oi` usage percentage and reset time (or a cleared limit), and a short hash of the Claude Code configuration directory setting. It does not store the path, model, accounts, tokens or session IDs. Accounts sharing both the state and configuration directories can see each other's estimates; use separate state directories to avoid mixing them.
 - **Network:** the only request the extension makes itself is the OpenAI usage request above, to one fixed URL, without following redirects, with a 12-second limit and a 256 KB limit on the answer. Only the limit numbers, their reset times and the names of per-model limits (shortened to 24 characters) are kept; the plan, account and e-mail fields of the answer are dropped. Gemini App is queried by `pi-gemini-app`; Antigravity by `agy`. Set `providers` without `openai-codex` to turn the request off.
 - **Errors** are carried as short codes such as `AGY_TIMEOUT`; messages and stderr of the sources are discarded. Output of `/quota`, the Pi Web `Quota details` table and the CLI is also passed through a filter that masks token-shaped strings.
 - **Commands** run without a shell, with fixed arguments.
@@ -122,7 +134,7 @@ State is kept in `$PI_QUOTA_BAR_STATE_DIR`, else `$XDG_STATE_HOME/pi-quota-bar`,
 - The rings depend on Pi Web's status shelf classes (`.extension-status-shelf`, `.extension-status-item`, `.extension-status-command`, `.extension-widget-triggers`), its `command:` status keys, and the internal `__reactProps$` widget array shape on the shelf element (verified with Pi Web 0.20.0, 0.22.0 and 0.22.1, with and without a custom footer; in Pi Web 0.20.0 `setFooter` is a no-op). If Pi Web or React changes those internals, the script stops drawing rings without probing other paths, and the shelf falls back to the `command:/quota` short summary button and the manually expandable `Quota details` widget; `/quota` keeps working.
 - OpenAI relies on ChatGPT's usage endpoint, which is not a documented public API (verified with a ChatGPT Plus account in December 2026). If it changes, OpenAI shows an error code such as `CODEX_HTTP_404` or `CODEX_UNPARSEABLE` and the other providers continue. `show --refresh` in the CLI runs without Pi, so it keeps the last OpenAI value fetched inside Pi.
 - Gemini App relies on internal functions of `pi-gemini-app` (verified with 0.1.17). If they change, Gemini App shows `GEMINI_INCOMPATIBLE` and the other providers continue.
-- Per-model windows (for example a separate weekly limit for one model) appear only when the source reports them.
+- Claude Code's `statusLine` supplies the overall 5-hour and weekly limits. It does not supply per-model windows. The Fable weekly estimate comes from a separate response diagnostic provided by `pi-claude-code-tui`.
 - Claude Code reports limits only in TUI mode and only after the first response.
 - The automatic status line has not been verified on Windows.
 
