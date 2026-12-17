@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show `Fable week (estimate)` in `/quota`, the Claude panel and Pi Web's quota details after a compatible `pi-claude-code-tui` response, without changing rings or the summary.
+
 ## 0.2.1
 
 - Publish the short human-readable summary (`Quota: Claude 46% · …`) under `command:/quota` in Pi Web instead of a `qb1 …` wire string, so browser tabs running a cached unpatched `layout-*.js` chunk (`Cache-Control: immutable` or Service Worker cache) and custom footers printing `footerData.getExtensionStatuses()` never expose raw wire text or require skipping `command:/quota`.

@@ -3,7 +3,7 @@ import type { QuotaConfig } from "../core/config.ts";
 import { normalizeScope } from "../core/model.ts";
 import type { Snapshot } from "../core/model.ts";
 import { redact, safeCode } from "../core/safety.ts";
-import { formatUtcSec, SETTINGS, tableOf } from "../pi-web/bar.ts";
+import { formatUtcSec, SETTINGS, tableOf, visibleWindows } from "../pi-web/bar.ts";
 import type { BarProvider, BarWindow, Lang } from "../pi-web/bar.ts";
 import { summaryLine } from "./summary.ts";
 import { toBarModel } from "./wire.ts";
@@ -44,7 +44,7 @@ function formatProviderLine(provider: BarProvider, words: TableVocabulary): stri
 function formatWindowLine(window: BarWindow, words: TableVocabulary): string {
 	const kindLabel = words.kinds[window.kind] ?? words.kinds.x!;
 	const scope = tableScope(window.scope);
-	const limitCell = scope === undefined ? kindLabel : `${kindLabel} [${scope}]`;
+	const limitCell = window.kind === "wke" ? words.estimate : scope === undefined ? kindLabel : `${kindLabel} [${scope}]`;
 	const leftCell = window.percent === null ? "—" : `${window.percent}%`;
 	const resetUtc = window.resetSec === null ? undefined : formatUtcSec(window.resetSec);
 	return `  ${limitCell} | ${leftCell} | ${resetUtc ?? "—"}`;
@@ -69,7 +69,7 @@ export function buildDetailsTable(snapshot: Snapshot, config: QuotaConfig, names
 	if (model.staleSec < SETTINGS.table.minStaleSec || model.staleSec > SETTINGS.table.maxStaleSec) return undefined;
 	const words = tableOf(model.lang);
 	const ringLine = `${words.ringPrefix}${words.rings[model.ring]} · ${words.fadePrefix}${model.staleSec}${words.fadeSuffix}`;
-	const body = model.providers.flatMap((provider) => [formatProviderLine(provider, words), ...provider.windows.map((window) => formatWindowLine(window, words))]);
+	const body = model.providers.flatMap((provider) => [formatProviderLine(provider, words), ...visibleWindows(provider, model.staleSec, now).map((window) => formatWindowLine(window, words))]);
 	const lines = [summary, ringLine, words.columns, ...body].map((line) => redact(line));
 	return { key: words.key, summary: redact(summary), lines };
 }

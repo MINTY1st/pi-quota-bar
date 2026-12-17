@@ -29,6 +29,7 @@ const MESSAGES = {
 	en: {
 		kinds: { "5h": "5h", d: "Day", wk: "Week", mo: "Month" } as Record<string, string>,
 		other: "Other",
+		estimate: "Fable week (estimate)",
 		justNow: "just now",
 		ago: { m: "{n}m ago", h: "{n}h ago", d: "{n}d ago" } as Record<string, string>,
 		underMinute: "<1m",
@@ -45,6 +46,7 @@ const MESSAGES = {
 	ja: {
 		kinds: { "5h": "5時間", d: "日", wk: "週", mo: "月" } as Record<string, string>,
 		other: "その他",
+		estimate: "Fable週（推定）",
 		justNow: "たった今",
 		ago: { m: "{n}分前", h: "{n}時間前", d: "{n}日前" } as Record<string, string>,
 		underMinute: "1分未満",
@@ -75,6 +77,7 @@ const TABLE = {
 	maxStaleSec: 86400,
 	en: {
 		key: "Quota details",
+		estimate: MESSAGES.en.estimate,
 		summaryPrefix: "Quota: ",
 		ringPrefix: "Ring: ",
 		rings: { lowest: "lowest remaining", first: "first limit" } as Record<string, string>,
@@ -91,6 +94,7 @@ const TABLE = {
 	},
 	ja: {
 		key: "残量の内訳",
+		estimate: MESSAGES.ja.estimate,
 		summaryPrefix: "残量: ",
 		ringPrefix: "リング: ",
 		rings: { lowest: "最小残量", first: "先頭の枠" } as Record<string, string>,
@@ -208,6 +212,7 @@ export function formatRemaining(milliseconds: number, lang: string): string {
 
 export function windowLabel(window: Pick<BarWindow, "kind" | "scope">, lang: string): string {
 	const messages = messagesOf(lang);
+	if (window.kind === "wke") return messages.estimate;
 	const base = messages.kinds[window.kind];
 	if (base === undefined) return window.scope || messages.other;
 	return window.scope ? `${window.scope} ${base}` : base;
@@ -358,16 +363,15 @@ export function parseTableWindowLine(line: string, words: typeof TABLE.en): BarW
 	const cells = line.slice(2).split(" | ");
 	if (cells.length !== 3) return undefined;
 	const limitMatch = /^([^[\] ]+)(?: \[([A-Za-z0-9._/-]{1,24})\])?$/.exec(cells[0]);
-	if (!limitMatch) return undefined;
-	const kind = kindForTableLabel(limitMatch[1], words);
+	const kind = cells[0] === words.estimate ? "wke" : limitMatch && kindForTableLabel(limitMatch[1], words);
 	const percent = parsePercentCell(cells[1]);
 	const reset = parseResetCell(cells[2]);
 	if (!kind || !percent.ok || !reset.ok) return undefined;
-	return { kind, scope: limitMatch[2] || undefined, percent: percent.value, resetSec: reset.value };
+	return { kind, scope: limitMatch?.[2] || undefined, percent: percent.value, resetSec: reset.value };
 }
 
 export function selectedPercentAfter(windows: readonly BarWindow[], boundarySec: number, ring: string): number | null {
-	const live = windows.filter((window) => window.percent !== null && (window.resetSec === null || window.resetSec > boundarySec));
+	const live = windows.filter(countsForRing).filter((window) => window.percent !== null && (window.resetSec === null || window.resetSec > boundarySec));
 	if (live.length === 0) return null;
 	return ring === "first" ? live[0].percent : Math.min.apply(null, live.map((window) => window.percent as number));
 }
@@ -377,14 +381,14 @@ export function selectedPercentAfter(windows: readonly BarWindow[], boundarySec:
 export function shownPercentPossible(shown: number, provider: BarProvider, ring: string): boolean {
 	const boundaries = [-Infinity];
 	for (const window of provider.windows) {
-		if (window.resetSec !== null) boundaries.push(window.resetSec);
+		if (countsForRing(window) && window.resetSec !== null) boundaries.push(window.resetSec);
 	}
 	return boundaries.some((boundarySec) => selectedPercentAfter(provider.windows, boundarySec, ring) === shown);
 }
 
 export function summaryTokenConsistent(value: string, provider: BarProvider, ring: string): boolean {
 	if (!/^(?:(?:0|[1-9][0-9]?|100)%|!|–)$/.test(value)) return false;
-	const hasUnexpirablePercent = provider.windows.some((window) => window.percent !== null && window.resetSec === null);
+	const hasUnexpirablePercent = provider.windows.some((window) => countsForRing(window) && window.percent !== null && window.resetSec === null);
 	if (value === "!") return provider.status === "error" && !hasUnexpirablePercent;
 	if (value === "–") return provider.status !== "error" && !hasUnexpirablePercent;
 	return shownPercentPossible(Number(value.slice(0, -1)), provider, ring);
@@ -482,8 +486,18 @@ export function isPastReset(window: BarWindow, now: number): boolean {
 	return window.resetSec !== null && window.resetSec * 1000 <= now;
 }
 
+export function visibleWindows(provider: BarProvider, staleSec: number, now: number): BarWindow[] {
+	const fetched = provider.fetchedAtSec;
+	const fresh = provider.status === "ok" && fetched !== null && now - fetched * 1000 <= staleSec * 1000;
+	return provider.windows.filter((window) => window.kind !== "wke" || (fresh && window.percent !== null && !isPastReset(window, now)));
+}
+
+export function countsForRing(window: BarWindow): boolean {
+	return window.kind !== "wke";
+}
+
 export function ringOf(provider: BarProvider, model: BarModel, now: number): Ring {
-	const candidates = provider.windows.filter((window) => clampPercent(window.percent) !== null && !isPastReset(window, now)).map((window) => clampPercent(window.percent) as number);
+	const candidates = provider.windows.filter(countsForRing).filter((window) => clampPercent(window.percent) !== null && !isPastReset(window, now)).map((window) => clampPercent(window.percent) as number);
 	let percent: number | null = null;
 	if (candidates.length > 0) percent = model.ring === "first" ? candidates[0] : Math.min.apply(null, candidates);
 	const fetched = provider.fetchedAtSec;
@@ -551,7 +565,7 @@ export function noteOf(provider: BarProvider, lang: string): string {
 export function popoverHtml(provider: BarProvider, model: BarModel, now: number): string {
 	const age = provider.fetchedAtSec === null ? "" : formatAgo(now - provider.fetchedAtSec * 1000, model.lang);
 	const head = `<div class="qb-pop-head"><span class="qb-pop-title"><svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" focusable="false">${glyphSvg(provider.id)}</svg>${escapeHtml(provider.name)}</span><span class="qb-pop-age">${escapeHtml(age)}</span></div>`;
-	const rows = `<div class="qb-pop-rows">${provider.windows.map((window) => rowHtml(window, model.lang, now)).join("")}</div>`;
+	const rows = `<div class="qb-pop-rows">${visibleWindows(provider, model.staleSec, now).map((window) => rowHtml(window, model.lang, now)).join("")}</div>`;
 	const note = noteOf(provider, model.lang);
 	return head + rows + (note === "" ? "" : `<div class="qb-pop-note">${escapeHtml(note)}</div>`);
 }
@@ -958,7 +972,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, selectedPercentAfter, shownPercentPossible, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, isQuotaCommandButton, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, selectedPercentAfter, shownPercentPossible, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, visibleWindows, countsForRing, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, isQuotaCommandButton, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {

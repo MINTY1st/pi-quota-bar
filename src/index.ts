@@ -53,6 +53,7 @@ const collector = () =>
 
 export default createExtension({
 	files,
+	stateDirectory: directory,
 	loadConfig: () => loaded,
 	now: Date.now,
 	environment,

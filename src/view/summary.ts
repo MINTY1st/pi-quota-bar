@@ -2,7 +2,7 @@
 import type { QuotaConfig } from "../core/config.ts";
 import type { Snapshot } from "../core/model.ts";
 import { redact } from "../core/safety.ts";
-import { formatAgo, formatRemaining, isPastReset, ringOf, windowLabel } from "../pi-web/bar.ts";
+import { formatAgo, formatRemaining, isPastReset, ringOf, visibleWindows, windowLabel } from "../pi-web/bar.ts";
 import type { BarProvider, BarWindow } from "../pi-web/bar.ts";
 import { toBarModel } from "./wire.ts";
 
@@ -76,8 +76,13 @@ function providerLines(input: ReportInput, provider: BarProvider): string[] {
 	const lang = input.config.locale;
 	const text = TEXT[lang];
 	const states = input.snapshot.providers[provider.id]?.windows ?? [];
-	const width = Math.max(0, ...provider.windows.map((window) => windowLabel(window, lang).length));
-	return [headLine(provider, text, lang, input.now), ...provider.windows.map((window, index) => windowLine(window, states[index]?.active !== false, text, lang, input.now, width))];
+	const windows = visibleWindows(provider, input.config.staleAfterSec, input.now);
+	const width = Math.max(0, ...windows.map((window) => windowLabel(window, lang).length));
+	const lines = windows.map((window) => {
+		const active = states[provider.windows.indexOf(window)]?.active !== false;
+		return windowLine(window, active, text, lang, input.now, width);
+	});
+	return [headLine(provider, text, lang, input.now), ...lines];
 }
 
 /** /quota と CLI の show の本文。最後の防御として redact を通す */

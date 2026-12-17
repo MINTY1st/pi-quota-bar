@@ -67,6 +67,7 @@ function extensionWith(state: string) {
 	const host = fakeHost();
 	createExtension({
 		files,
+		stateDirectory: state,
 		loadConfig: () => ({ config, problems: [] }),
 		now: () => NOW,
 		environment: {},
@@ -169,4 +170,24 @@ test("T234 /quota と CLI の show は、スナップショットのエラーコ
 	const session = fakeSession();
 	await command(host, "", session.context);
 	assertNoDecoys(session.notices.map(([message]) => message).join("\n"), "/quota");
+});
+
+test("T359 推定の処理は core と Node だけを使い、ブラウザーは外部依存なし。通信やコマンド、認証情報を追加しない", () => {
+	const files = sourceFiles();
+	const scoped = files.find(({ name }) => name === "providers/claude-scoped.ts");
+	assert.ok(scoped);
+	const imports = [...scoped.text.matchAll(/(?:from\s+|import\s*\(?\s*)["']([^"']+)["']/g)];
+	for (const [, specifier] of imports) assert.match(specifier, /^(?:node:crypto$|\.\.\/core\/)/);
+	const bar = files.find(({ name }) => name === "pi-web/bar.ts");
+	assert.ok(bar);
+	assert.doesNotMatch(bar.text, /^\s*import\s|\bimport\s*\(/m);
+	const access = files.flatMap(({ name, text }) => {
+		assert.doesNotMatch(text, /auth\.json|\.credentials|["']\/usage\b/, name);
+		const matches = text.match(/\b(?:context\.(?:request|run)|execFile|spawn|(?<!\.)fetch)\s*\(/g) ?? [];
+		return matches.map((call) => name + ":" + call);
+	});
+	assert.deepEqual(access.sort(), [
+		"core/adapter.ts:fetch(", "core/http.ts:fetch(", "core/run.ts:execFile(",
+		"providers/antigravity.ts:context.run(", "providers/openai-codex.ts:context.request(",
+	]);
 });

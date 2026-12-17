@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { QuotaConfig } from "../core/config.ts";
 import type { QuotaWindow } from "../core/model.ts";
 import { window } from "./adapter.ts";
+import { CLAUDE_SCOPED_STATE_FILE, MAX_SCOPED_BYTES, profileTag, scopedWindowOf } from "./claude-scoped.ts";
 import type { AdapterContext, AdapterResult, QuotaAdapter } from "./adapter.ts";
 
 export const CLAUDE_STATE_FILE = "claude-code.json";
@@ -60,12 +61,23 @@ function waitingOrMissing(context: AdapterContext): AdapterResult {
 	return installed ? { kind: "pending" } : { kind: "unavailable", reason: "NOT_INSTALLED" };
 }
 
+function readEstimate(context: AdapterContext, windows: QuotaWindow[]): QuotaWindow | undefined {
+	try {
+		const text = context.readFile(join(context.stateDirectory, CLAUDE_SCOPED_STATE_FILE), MAX_SCOPED_BYTES);
+		return scopedWindowOf(text, { profile: profileTag(context.environment), now: context.now(), staleAfterSec: context.config.staleAfterSec, windows });
+	} catch {
+		return undefined;
+	}
+}
+
 async function fetchClaudeCode(context: AdapterContext): Promise<AdapterResult> {
 	const state = readState(context);
 	if (state.kind === "invalid") return INVALID;
 	const windows = state.kind === "found" ? windowsOf(state.limits) : [];
 	if (state.kind === "missing" || windows.length === 0) return waitingOrMissing(context);
 	const observedAt = typeof state.observedAt === "number" && state.observedAt > 0 ? state.observedAt : context.now();
+	const estimate = readEstimate(context, windows);
+	if (estimate) windows.push(estimate);
 	return { kind: "ok", observedAt, windows };
 }
 

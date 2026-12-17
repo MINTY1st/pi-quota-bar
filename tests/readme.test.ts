@@ -100,3 +100,35 @@ test("T316 README が旧タブ・内訳ボタン・全件フッター・非公�
 	const japaneseInChangelog = changelog.match(/[\u3040-\u30ff\u4e00-\u9fff]/g) ?? [];
 	assert.ok(japaneseInChangelog.length < 20);
 });
+
+test("T360 README は推定の根拠・限界・期限、読む診断と控え、statusLine との違いを説明する", () => {
+	const header = "### Fable weekly limit (estimate)";
+	const providers = section("Providers");
+	assert.ok(providers.includes(header));
+	const estimate = providers.slice(providers.indexOf(header));
+	for (const term of ["Fable week (estimate)", "Fable週（推定）", "pi-claude-code-tui", "7d_oi", "2.1.337", "staleAfterSec", "snapshot.json"]) {
+		assert.ok(estimate.includes(term), term);
+	}
+	assert.match(estimate, /one (?:comparison|observation)/i);
+	assert.match(estimate, /not independent/i);
+	assert.match(estimate, /may change/i);
+	assert.match(estimate, /twice .*staleAfterSec/i);
+	assert.match(estimate, /show` without `--refresh/i);
+	assert.match(estimate, /(?:not|never).*ring.*summary/i);
+	assert.match(section("Privacy and security"), /turn_end.*claude-code\.scoped-weekly-limit/);
+	assert.match(section("Privacy and security"), /claude-code-scoped\.json.*7d_oi.*hash/);
+	assert.match(section("Limitations"), /statusLine.*does not.*per-model/i);
+	assert.ok((README.match(/[\u3040-\u30ff\u4e00-\u9fff]/g) ?? []).length < 40);
+});
+
+test("T361 未公開の変更履歴は推定の 1 項目だけで、パッケージの版は変えない", () => {
+	const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+	const first = changelog.split(/^## /m)[1];
+	assert.match(first, /^Unreleased\n/);
+	assert.equal(first.match(/^- /gm)?.length, 1);
+	assert.match(first, /Fable week \(estimate\)/);
+	for (const file of ["package.json", "package-lock.json"]) {
+		const manifest = JSON.parse(readFileSync(new URL("../" + file, import.meta.url), "utf8"));
+		assert.equal(manifest.version, "0.2.1");
+	}
+});

@@ -1,4 +1,6 @@
 // Pi への配線。セッションの開始で Pi Web に当て、残量の表示を出し、/quota を受ける
+import { join } from "node:path";
+import { CLAUDE_SCOPED_STATE_FILE, decideScopedUpdate, MAX_SCOPED_BYTES, profileTag, scopedStateText, shouldWriteScoped } from "./providers/claude-scoped.ts";
 import type { Collector } from "./core/collector.ts";
 import type { QuotaConfig } from "./core/config.ts";
 import type { FileAccess } from "./core/files.ts";
@@ -16,6 +18,7 @@ import { renderReport, summaryLine } from "./view/summary.ts";
 
 export interface ExtensionOptions {
 	files: FileAccess;
+	stateDirectory: string;
 	loadConfig(): { config: QuotaConfig; problems: string[] };
 	now(): number;
 	/** process.env。statusLine のコマンドを書き込む */
@@ -136,7 +139,30 @@ function onSessionStart(session: Session, context: HostContext): void {
 	void collector.refresh();
 }
 
-function onTurnEnd(session: Session, context: HostContext): void {
+function recordScopedLimit(session: Session, event: unknown): void {
+	if (!session.config.providers.includes("claude-code")) return;
+	if (typeof event !== "object" || event === null || !("message" in event)) return;
+	const { options } = session;
+	const now = options.now();
+	const decision = decideScopedUpdate(event.message, now);
+	if (decision.action === "keep") return;
+	const path = join(options.stateDirectory, CLAUDE_SCOPED_STATE_FILE);
+	const profile = profileTag(options.environment);
+	let text: string | undefined;
+	try {
+		text = options.files.read(path, MAX_SCOPED_BYTES);
+	} catch {
+		// 読めないときは新しい観測だけを書ける。消去は同じ設定の控えに限る。
+	}
+	if (shouldWriteScoped(decision, text, profile, now)) options.files.write(path, scopedStateText(decision, profile, now));
+}
+
+function onTurnEnd(session: Session, event: unknown, context: HostContext): void {
+	try {
+		recordScopedLimit(session, event);
+	} catch {
+		// 推定の保存失敗で応答や通常の再取得を止めない。
+	}
 	if (!context.hasUI || session.unsubscribe === undefined) return;
 	session.context = context;
 	const { timers } = session.options;
@@ -214,7 +240,7 @@ export function createExtension(options: ExtensionOptions): (host: QuotaHost) =>
 		const statusLine = prepareStatusLine(options.environment, { config, execPath: options.execPath, sinkPath: options.sinkPath });
 		const session: Session = { options, config, problems, statusLine, mode: "none", context: undefined, lastStatus: null, lastWidget: null, widgetKey: undefined, unsubscribe: undefined, turnTimer: undefined, webFailure: undefined, warned: new Set() };
 		host.on("session_start", (_event, context) => onSessionStart(session, context));
-		host.on("turn_end", (_event, context) => onTurnEnd(session, context));
+		host.on("turn_end", (event, context) => onTurnEnd(session, event, context));
 		host.on("session_shutdown", (_event, context) => onShutdown(session, context));
 		host.registerCommand("quota", { description, handler: (argumentText, context) => handleCommand(session, argumentText, context) });
 	};

@@ -115,6 +115,7 @@ function createSandbox(context) {
 		XDG_CONFIG_HOME: join(root, "config"),
 		XDG_STATE_HOME: join(root, "xdg-state"),
 		PI_QUOTA_BAR_STATE_DIR: state,
+		PI_CLAUDE_CODE_CONFIG_DIR: DECOYS.userPath,
 		PI_CODING_AGENT_DIR: join(root, "agent"),
 		PI_QUOTA_BAR_CONFIG: join(root, "config.json"),
 	};
@@ -164,6 +165,17 @@ function extensionRun(context, cwd, environment) {
 	}
 }
 
+async function emitFableTurn(handlers, context) {
+	const fixture = JSON.parse(readFileSync(join(ROOT, "tests", "fixtures", "scoped-weekly-limit.contract.json"), "utf8"));
+	const { diagnostic, responseModel } = fixture.valid;
+	const observedAt = Date.now();
+	const resetsAt = diagnostic.details.resetsAt + Math.floor((observedAt - diagnostic.details.observedAt) / 1000);
+	const scoped = { ...diagnostic, timestamp: observedAt, details: { ...diagnostic.details, observedAt, resetsAt } };
+	const message = { role: "assistant", provider: "claude-code", stopReason: "stop", model: responseModel, diagnostics: [scoped], sessionId: DECOYS.sessionId };
+	await handlers.turn_end({ type: "turn_end", message }, context);
+	return resetsAt;
+}
+
 async function extensionChild() {
 	const handlers = {};
 	const commands = {};
@@ -199,11 +211,13 @@ async function extensionChild() {
 	};
 	await handlers.session_start({}, context);
 	await commands.quota.handler("refresh", context);
+	const resetsAt = await emitFableTurn(handlers, context);
+	await commands.quota.handler("refresh", context);
 	await new Promise((done) => setTimeout(done, 100));
 	await commands.quota.handler("", context);
 	const statusLine = process.env.PI_CLAUDE_CODE_STATUS_LINE_COMMAND ?? "";
 	await handlers.session_shutdown({}, context);
-	process.stdout.write(`${JSON.stringify({ commands: Object.keys(commands), statusLine, statuses, widgets, events, notices, requests })}\n`);
+	process.stdout.write(`${JSON.stringify({ commands: Object.keys(commands), statusLine, statuses, widgets, events, notices, requests, resetsAt })}\n`);
 	process.exit(0);
 }
 
@@ -214,8 +228,31 @@ function recordOutcome(context, outcome) {
 	context.notices.push(...outcome.notices.map(([message]) => message), ...outcome.statuses.map(([, text]) => text ?? ""), ...widgetTexts);
 }
 
+function scopedDetails(context) {
+	const box = sandboxOf(context);
+	const directory = join(box.root, "pi-web-estimate");
+	fakePiWeb(directory);
+	const limits = { five_hour: LIMITS.five_hour, seven_day: LIMITS.seven_day };
+	const setLimits = (values) => run(process.execPath, [SINK], { input: statusLineInput(values), env: box.environment });
+	setLimits(limits);
+	try {
+		const outcome = extensionRun(context, directory);
+		recordOutcome(context, outcome);
+		const lines = outcome.widgets.filter(([key, rows]) => key === "Quota details" && rows !== null).at(-1)?.[1] ?? [];
+		const utc = new Date(outcome.resetsAt * 1000).toISOString().slice(0, 19).replace("T", " ");
+		expect(context, lines.includes(`  Fable week (estimate) | 58% | ${utc}`), "Quota details must include Fable week (estimate) with its remaining share and reset");
+		expect(context, lastStatus(outcome) === EXPECTED_SUMMARY && lines[0] === EXPECTED_SUMMARY, "the estimate must not change the summary");
+		const report = outcome.notices.at(-1)?.[0] ?? "";
+		expect(context, /Fable week \(estimate\) +58%/.test(report), "/quota must show the estimated Fable week");
+		return lines;
+	} finally {
+		setLimits(LIMITS);
+	}
+}
+
 function checkExtension(context) {
 	const box = sandboxOf(context);
+	context.scopedLines = scopedDetails(context);
 	const outcome = extensionRun(context, box.root);
 	recordOutcome(context, outcome);
 	expect(context, outcome.commands.includes("quota"), "/quota must be registered");
@@ -223,6 +260,7 @@ function checkExtension(context) {
 	expect(context, lastStatus(outcome) === EXPECTED_SUMMARY, `the status line must read "${EXPECTED_SUMMARY}"`);
 	const report = outcome.notices.map(([message]) => message).pop() ?? "";
 	expect(context, /Claude ·[\s\S]*Fable Week +72%[\s\S]*Gemini ·[\s\S]*Week +60%[\s\S]*Antigravity ·[\s\S]*Claude\/GPT Week +23%[\s\S]*OpenAI ·[\s\S]*5h +66%[\s\S]*Week +95%/.test(report), "/quota must list the windows of the four providers");
+	expect(context, !report.includes("Fable week (estimate)"), "a reported Fable week must suppress the estimate");
 	const sent = outcome.requests ?? [];
 	expect(context, sent.length >= 1 && sent.every((request) => request.url === CODEX_USAGE_URL && request.bearer && request.redirect === "error"), "the only request must be the OpenAI usage URL, with the openai-codex token and without following redirects");
 	writeConfig(box.root, join(box.root, "bin", "missing-agy"));
@@ -353,7 +391,7 @@ function applyUiEvent(tab, event) {
 	tab.dom.advance(60);
 }
 
-function verifyCurrentTabRings(context, tab) {
+function verifyCurrentTabRings(context, tab, estimated = false) {
 	tab.dom.advance(1200);
 	const ring = (id) => tab.dom.document.querySelector(`.pi-quota-bar [data-qb-provider="${id}"]`);
 	const popover = () => tab.dom.document.querySelector("#pi-quota-bar-popover");
@@ -362,7 +400,9 @@ function verifyCurrentTabRings(context, tab) {
 	const rings = bars[0].querySelectorAll("[data-qb-provider]").map((node) => `${node.getAttribute("data-qb-provider")}:${/stroke-dasharray="([^"]+)"/.exec(node.innerHTML)?.[1]}`);
 	expect(context, rings.join(",") === "claude-code:34.68 75.40,gemini-app:45.24 75.40,antigravity:17.34 75.40,openai-codex:49.76 75.40", `four rings in the configured order with the expected arcs (got ${rings.join(",")})`);
 	tab.dom.dispatch("mouseover", ring("claude-code"));
-	expect(context, /Claude.*5h95%.*Week46%.*Fable Week72%/.test(popover()?.textContent ?? ""), "hovering Claude ring must show all three windows");
+	const panel = popover()?.textContent ?? "";
+	if (estimated) expect(context, /Claude.*5h95%.*Week46%.*Fable week \(estimate\)58%/.test(panel), "Claude panel must show Fable week (estimate) at 58%");
+	else expect(context, /Claude.*5h95%.*Week46%.*Fable Week72%/.test(panel) && !panel.includes("(estimate)"), "hovering Claude ring must show all three reported windows without estimates");
 	tab.dom.dispatch("mouseout", ring("claude-code"), tab.dom.document.body);
 	tab.dom.advance(500);
 	tab.dom.dispatch("mouseover", ring("openai-codex"));
@@ -496,6 +536,13 @@ async function checkCachedAndCurrentBrowser(context) {
 	const { firstReplay } = verifyBrowserSessions(context, tabs, firstOutcome.events, secondOutcome.events);
 	checkArrivalOrders(context, FakeDom, diskChunk, firstReplay.peakSummary, firstReplay.peakWidget);
 	checkConsecutiveWidgetPulses(context, FakeDom, diskChunk, firstReplay.peakSummary, firstReplay.peakWidget);
+	const lines = context.scopedLines ?? scopedDetails(context);
+	for (const tab of Object.values(tabs)) {
+		applyUiEvent(tab, { kind: "status", key: "command:/quota", text: EXPECTED_SUMMARY });
+		applyUiEvent(tab, { kind: "widget", key: "Quota details", lines });
+	}
+	assertTabState(context, tabs, EXPECTED_SUMMARY, validShortSummaries());
+	verifyCurrentTabRings(context, tabs.currentTab, true);
 }
 
 async function checkLegacyWire(context, script) {
@@ -551,7 +598,9 @@ function scanTree(directory) {
 async function checkSecrets(context) {
 	for (const feature of ["sink", "extension", "cli", "patch", "browser"]) if (!context.ran.has(feature)) await quietly(context, CHECKS[feature]);
 	const box = sandboxOf(context);
-	const haystacks = [["state and temporary files", scanTree(box.root)], ["process output", context.collected.join("\n")], ["status and notices", context.notices.join("\n")]];
+	const scoped = readText(join(box.state, "claude-code-scoped.json"));
+	expect(context, scoped !== undefined && !scoped.includes(box.root) && !scoped.includes(tmpdir()), "the scoped state must exist without local paths");
+	const haystacks = [["scoped state", scoped], ["state and temporary files", scanTree(box.root)], ["process output", context.collected.join("\n")], ["status and notices", context.notices.join("\n")]];
 	for (const [label, text] of haystacks) {
 		const leaked = Object.entries(DECOYS).filter(([, value]) => text.includes(value)).map(([name]) => name);
 		expect(context, leaked.length === 0, `decoy values appeared in the ${label}: ${leaked.join(", ")}`);
