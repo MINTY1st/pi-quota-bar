@@ -500,7 +500,10 @@ const DEFAULT_PROPS_SUFFIX: Record<PiWebVersion, string> = {
 	"0.22.1": "592e908d1f592e43",
 };
 
+let nextShelfId = 1;
+
 interface ShelfInternalState {
+	readonly idPrefix: string;
 	readonly dom: FakeDom;
 	readonly shelf: FakeNode;
 	readonly triggersBox: FakeNode;
@@ -547,8 +550,17 @@ function syncInitialWidgetSelection(internal: ShelfInternalState): void {
 	if (openLines !== undefined && openLines.length === 0) internal.openWidgetKey = null;
 }
 
+function triggerClass(internal: ShelfInternalState, key: string): string {
+	const expanded = internal.openWidgetKey === key ? " is-expanded" : "";
+	const updating = internal.updatingTimers.has(key) ? " is-updating" : "";
+	return `extension-widget-trigger${expanded}${updating}`;
+}
+
 function populateTriggerButton(internal: ShelfInternalState, node: FakeNode, key: string, lineCount: number): void {
-	node.className = internal.updatingTimers.has(key) ? "extension-widget-trigger is-updating" : "extension-widget-trigger";
+	const index = internal.triggersBox.children.length;
+	node.className = triggerClass(internal, key);
+	node.id = `${internal.idPrefix}-trigger-${index}`;
+	node.setAttribute("aria-controls", `${internal.idPrefix}-panel-${index}`);
 	node.setAttribute("type", "button");
 	node.setAttribute("aria-expanded", internal.openWidgetKey === key ? "true" : "false");
 	node.setAttribute("title", `${key} (${lineCount})`);
@@ -580,8 +592,11 @@ function renderOpenWidgetPanel(internal: ShelfInternalState): void {
 	if (internal.openWidgetKey === null) return;
 	const lines = internal.widgets.get(internal.openWidgetKey);
 	if (!lines || lines.length === 0) return;
-	const panel = internal.panelContainer.appendChild(internal.dom.createElement("div"));
+	const trigger = internal.triggerNodes.get(internal.openWidgetKey)!;
+	const panel = internal.panelContainer.appendChild(internal.dom.createElement("section"));
 	panel.className = "extension-widget-panel";
+	panel.id = trigger.getAttribute("aria-controls")!;
+	panel.setAttribute("aria-labelledby", trigger.id);
 	const content = panel.appendChild(internal.dom.createElement("pre"));
 	content.className = "extension-widget-content";
 	content.textContent = lines.join("\n");
@@ -658,13 +673,13 @@ function pulseWidgetTrigger(internal: ShelfInternalState, key: string): void {
 		internal.updatingTimers.delete(key);
 		const currentTrigger = internal.triggerNodes.get(key);
 		if (currentTrigger && currentTrigger.tagName === "BUTTON") {
-			currentTrigger.className = "extension-widget-trigger";
+			currentTrigger.className = triggerClass(internal, key);
 			internal.dom.mutateAttribute(currentTrigger, "class");
 		}
 	}, 1100);
 	internal.updatingTimers.set(key, timerId);
 	if (trigger && trigger.tagName === "BUTTON" && !hadPulse) {
-		trigger.className = "extension-widget-trigger is-updating";
+		trigger.className = triggerClass(internal, key);
 		internal.dom.mutateAttribute(trigger, "class");
 	}
 }
@@ -713,7 +728,7 @@ function createShelfSkeleton(dom: FakeDom, options: PiWebShelfOptions): ShelfInt
 	const shelf = body.appendChild(dom.createElement("div"));
 	shelf.className = "extension-status-shelf";
 	const panelContainer = shelf.appendChild(dom.createElement("div"));
-	panelContainer.className = "extension-widget-host";
+	panelContainer.className = "extension-widget-panels";
 	const triggersBox = shelf.appendChild(dom.createElement("div"));
 	triggersBox.className = "extension-widget-triggers";
 	const statusLine = shelf.appendChild(dom.createElement("div"));
@@ -724,7 +739,7 @@ function createShelfSkeleton(dom: FakeDom, options: PiWebShelfOptions): ShelfInt
 	const hasFooter = options.withFooter && options.version !== "0.20.0";
 	const propsKey = `__reactProps$${options.propsSuffix ?? DEFAULT_PROPS_SUFFIX[options.version]}`;
 	return {
-		dom, shelf, triggersBox, panelContainer, statusLine, statusTextBox, footerNode: null,
+		idPrefix: `shelf-${nextShelfId++}`, dom, shelf, triggersBox, panelContainer, statusLine, statusTextBox, footerNode: null,
 		version: options.version, hasFooter, propsKey,
 		statuses: new Map(), statusNodes: new Map(), widgets: new Map(), triggerNodes: new Map(), updatingTimers: new Map(),
 		openWidgetKey: null, userToggled: false,

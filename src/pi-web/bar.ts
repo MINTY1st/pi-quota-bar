@@ -130,6 +130,7 @@ export const SETTINGS = {
 	} as Record<string, { color: string; paths: string[] }>,
 	radius: 12,
 	styleId: "pi-quota-bar-style",
+	hiddenAttribute: "data-pi-quota-bar-hidden",
 	popoverId: "pi-quota-bar-popover",
 	ringSelector: ".pi-quota-bar [data-qb-provider]",
 	closeDelayMs: 150,
@@ -140,6 +141,7 @@ export const SETTINGS = {
 		".extension-status-item[data-pi-quota-bar] > :not(.pi-quota-bar) { display: none }",
 		".extension-status-item[data-pi-quota-bar] { display: inline-flex; align-items: center; padding: 0 8px }",
 		".extension-status-item.extension-status-command[data-pi-quota-bar] { display: none !important }",
+		".extension-widget-trigger[data-pi-quota-bar-hidden], .extension-widget-panel[data-pi-quota-bar-hidden] { display: none !important }",
 		".pi-quota-bar[data-qb-beside] { display: inline-flex; align-items: center; padding: 0 8px }",
 		".pi-quota-bar .qb-pill { display: inline-flex; gap: 2px; align-items: center }",
 		".pi-quota-bar .qb-ring { display: inline-flex; padding: 1px; margin: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; line-height: 0 }",
@@ -775,10 +777,10 @@ export function entryForBar(state: BarState, bar: Element | null, id: string): {
 }
 
 /** React が描いた要素に行うのは、属性 1 つの追加と、末尾への子 1 つ（コマンドのボタンならすぐ後ろへの兄弟 1 つ）の追加だけ */
-export function renderItem(view: BarView, state: BarState, item: Element, model: BarModel): void {
+export function renderItem(view: BarView, state: BarState, item: Element, model: BarModel): boolean {
 	if (model.providers.length === 0) {
 		restoreItem(item);
-		return;
+		return false;
 	}
 	try {
 		const html = barHtml(model, view.Date.now());
@@ -800,24 +802,29 @@ export function renderItem(view: BarView, state: BarState, item: Element, model:
 		const providers: Record<string, { provider: BarProvider; model: BarModel }> = {};
 		for (const provider of model.providers) providers[provider.id] = { provider, model };
 		state.bars.push({ bar, providers });
+		return true;
 	} catch {
 		restoreItem(item);
+		return false;
 	}
+}
+
+function hideDetails(trigger: Element | null): void {
+	if (!trigger || trigger.getAttribute("aria-expanded") === "true" || trigger.classList.contains("is-expanded")) return;
+	trigger.setAttribute(SETTINGS.hiddenAttribute, "1");
 }
 
 export function scan(view: BarView, state: BarState): void {
 	const items = view.document.querySelectorAll(".extension-status-item");
 	const triggers: Element[] = [];
-	let found = false;
 	state.bars = [];
 	for (let index = 0; index < items.length; index++) {
 		const item = items[index];
 		const resolved = resolveItemModel(item);
 		if (resolved.trigger && triggers.indexOf(resolved.trigger) < 0) triggers.push(resolved.trigger);
 		if (resolved.model) {
-			if (!found) ensureStyle(view);
-			found = true;
-			renderItem(view, state, item, resolved.model);
+			ensureStyle(view);
+			if (renderItem(view, state, item, resolved.model)) hideDetails(resolved.trigger);
 		} else if (item.hasAttribute("data-pi-quota-bar")) restoreItem(item);
 	}
 	watchTriggers(state, triggers);
@@ -972,7 +979,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, selectedPercentAfter, shownPercentPossible, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, visibleWindows, countsForRing, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, isQuotaCommandButton, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, selectedPercentAfter, shownPercentPossible, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, visibleWindows, countsForRing, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, isQuotaCommandButton, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, hideDetails, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {

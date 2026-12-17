@@ -399,6 +399,7 @@ function verifyCurrentTabRings(context, tab, estimated = false) {
 	expect(context, bars.length === 1 && bars[0].getAttribute("data-qb-beside") === "1", "current tab must render one ring bar beside command:/quota");
 	const rings = bars[0].querySelectorAll("[data-qb-provider]").map((node) => `${node.getAttribute("data-qb-provider")}:${/stroke-dasharray="([^"]+)"/.exec(node.innerHTML)?.[1]}`);
 	expect(context, rings.join(",") === "claude-code:34.68 75.40,gemini-app:45.24 75.40,antigravity:17.34 75.40,openai-codex:49.76 75.40", `four rings in the configured order with the expected arcs (got ${rings.join(",")})`);
+	expect(context, tab.shelf.querySelector(".extension-widget-trigger")?.getAttribute("data-pi-quota-bar-hidden") === "1", "current tab must hide the Quota details trigger after rendering rings");
 	tab.dom.dispatch("mouseover", ring("claude-code"));
 	const panel = popover()?.textContent ?? "";
 	if (estimated) expect(context, /Claude.*5h95%.*Week46%.*Fable week \(estimate\)58%/.test(panel), "Claude panel must show Fable week (estimate) at 58%");

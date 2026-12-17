@@ -44,9 +44,11 @@ const SAMPLE_SNAPSHOT: Snapshot = {
 	},
 };
 
-function runVersionOrderCase(version: PiWebVersion, withFooter: boolean, order: "script-first" | "status-first" | "widget-first"): void {
+const HIDDEN = "data-pi-quota-bar-hidden";
+
+function runVersionOrderCase(version: PiWebVersion, withFooter: boolean, order: "script-first" | "status-first" | "widget-first", locale: "en" | "ja" = "en") {
 	const dom = new FakeDom(NOW_AT);
-	const details = buildDetailsTable(SAMPLE_SNAPSHOT, configWith(), NAMES, NOW_AT)!;
+	const details = buildDetailsTable(SAMPLE_SNAPSHOT, configWith({ locale }), NAMES, NOW_AT)!;
 	const controller = dom.createPiWebShelf({ version, withFooter });
 	controller.setStatus("git", "git: main");
 	controller.setStatus("command:/build", "Build");
@@ -90,7 +92,24 @@ function runVersionOrderCase(version: PiWebVersion, withFooter: boolean, order: 
 		assert.equal(footer?.textContent, `git: main · Build · ${details.summary}`);
 		assert.ok(!controller.shelf.querySelector(".extension-status-line")!.textContent.includes("git: main"));
 	}
+	return controller.shelf;
 }
+
+test("T369 各版・フッター・到着順で4社のリングを描けたら、英日とも自分の内訳トリガーだけに印を付ける", () => {
+	for (const version of ["0.20.0", "0.22.0", "0.22.1"] as const) {
+		for (const withFooter of [true, false]) {
+			for (const order of ["script-first", "status-first", "widget-first"] as const) {
+				for (const locale of ["en", "ja"] as const) {
+					const shelf = runVersionOrderCase(version, withFooter, order, locale);
+					const trigger = shelf.querySelectorAll(".extension-widget-trigger")[1]!;
+					assert.equal(trigger.textContent, locale === "en" ? "Quota details" : "残量の内訳");
+					assert.equal(trigger.getAttribute(HIDDEN), "1", `${version} ${withFooter} ${order} ${locale}`);
+					assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 1);
+				}
+			}
+		}
+	}
+});
 
 function checkOtherCommandsUntouchedByLegacyPrefix(): void {
 	const legacyWire = "qb1 lang=en ring=lowest stale=1800 | claude-code n=Claude s=ok t=1765702800 wk=46@1766016000";
