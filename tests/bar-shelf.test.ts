@@ -742,3 +742,86 @@ test("T373 破損・不一致・未知の props・重複・描画失敗で印を
 		assert.deepEqual(dom.warnings, []);
 	}
 });
+
+function checkMarkWrites(): void {
+	const { dom, controller, trigger, details, shelf, install } = detailsShelf();
+	controller.toggleWidget(details.key);
+	const writes: string[] = [];
+	for (const node of [trigger, shelf.querySelector(".extension-widget-panel")!]) {
+		const set = node.setAttribute.bind(node);
+		const remove = node.removeAttribute.bind(node);
+		node.setAttribute = (name, value) => {
+			writes.push(`set ${name} ${value}`);
+			set(name, value);
+			dom.mutateAttribute(node, name);
+		};
+		node.removeAttribute = (name) => {
+			writes.push(`remove ${name}`);
+			remove(name);
+			dom.mutateAttribute(node, name);
+		};
+	}
+	let scans = 0;
+	const query = dom.document.querySelectorAll.bind(dom.document);
+	dom.document.querySelectorAll = (selector) => {
+		if (selector === ".extension-status-item") scans++;
+		return query(selector);
+	};
+	install();
+	dom.advance(200);
+	assert.equal(scans, 1);
+	dom.mutate();
+	dom.advance(200);
+	assert.equal(scans, 2);
+	assert.deepEqual(writes, [`set ${HIDDEN} 1`, `set ${HIDDEN} 1`]);
+	controller.setStatus("command:/quota", undefined);
+	dom.advance(200);
+	assert.equal(scans, 3);
+	assert.deepEqual(writes.slice(2), [`remove ${HIDDEN}`, `remove ${HIDDEN}`]);
+	assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 0);
+}
+
+function checkMarkFailure(): void {
+	const first = detailsShelf();
+	const second = detailsShelf(first.dom);
+	const set = second.trigger.setAttribute.bind(second.trigger);
+	second.trigger.setAttribute = (name, value) => {
+		if (name === HIDDEN) throw new Error("cannot mark trigger");
+		set(name, value);
+	};
+	first.install();
+	assert.equal(first.dom.document.querySelectorAll(`[${HIDDEN}]`).length, 0);
+	assert.equal(first.command.hasAttribute("data-pi-quota-bar"), false);
+	assert.equal(second.command.hasAttribute("data-pi-quota-bar"), false);
+	second.trigger.setAttribute = set;
+	first.dom.mutate();
+	first.dom.advance(60);
+	assert.equal(first.dom.document.querySelectorAll(`[${HIDDEN}]`).length, 2);
+}
+
+test("T374 消去・作り直し・棚やセッションの交代・例外で印を残さず、同じ状態では書かず再走査しない", () => {
+	checkMarkWrites();
+	checkMarkFailure();
+	const { dom, controller, details, shelf, install, trigger } = detailsShelf();
+	install();
+	assert.equal(trigger.getAttribute(HIDDEN), "1");
+	controller.setWidget(details.key, undefined);
+	// React が別の位置に使い回したノードも、文書内にある限り掃除する。
+	shelf.appendChild(trigger);
+	dom.advance(60);
+	assert.equal(trigger.hasAttribute(HIDDEN), false);
+	controller.setWidget(details.key, details.lines);
+	dom.advance(60);
+	const replacement = shelf.querySelector(".extension-widget-triggers .extension-widget-trigger")!;
+	assert.notEqual(replacement, trigger);
+	assert.equal(replacement.getAttribute(HIDDEN), "1");
+	controller.remove();
+	dom.advance(60);
+	assert.equal(dom.document.querySelectorAll(`[${HIDDEN}]`).length, 0);
+	const next = detailsShelf(dom);
+	next.shelf.appendChild(replacement);
+	dom.advance(60);
+	assert.equal(next.trigger.getAttribute(HIDDEN), "1");
+	assert.equal(replacement.hasAttribute(HIDDEN), false);
+	assert.deepEqual(dom.warnings, []);
+});
