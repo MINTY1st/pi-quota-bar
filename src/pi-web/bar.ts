@@ -812,7 +812,12 @@ export function renderItem(view: BarView, state: BarState, item: Element, model:
 }
 
 function hideDetails(trigger: Element | null): void {
-	if (!trigger || trigger.getAttribute("aria-expanded") === "true" || trigger.classList.contains("is-expanded")) return;
+	if (!trigger) return;
+	if (trigger.getAttribute("aria-expanded") === "true" || trigger.classList.contains("is-expanded")) {
+		const panel = trigger.closest(".extension-status-shelf")?.querySelector("section.extension-widget-panel");
+		if (!panel || panel.id !== trigger.getAttribute("aria-controls") || panel.getAttribute("aria-labelledby") !== trigger.id) return;
+		panel.setAttribute(SETTINGS.hiddenAttribute, "1");
+	}
 	trigger.setAttribute(SETTINGS.hiddenAttribute, "1");
 }
 

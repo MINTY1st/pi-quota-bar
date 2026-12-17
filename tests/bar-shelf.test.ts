@@ -631,3 +631,47 @@ test("T317 同じ棚の自分の位置だけを参照し、前後に空のウィ
 	assert.equal(targetShelf.shelf.querySelectorAll(".pi-quota-bar [data-qb-provider]").length, 4);
 	assert.equal(targetShelf.shelf.querySelector(".extension-widget-content")?.textContent, "step 1\nstep 2");
 });
+
+function detailsShelf(dom = new FakeDom(NOW_AT)) {
+	const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	const { shelf } = controller;
+	const details = buildDetailsTable(SAMPLE_SNAPSHOT, configWith(), NAMES, NOW_AT)!;
+	const install = () => vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+	controller.setStatus("command:/quota", details.summary);
+	controller.setWidget(details.key, details.lines);
+	const trigger = shelf.querySelector(".extension-widget-trigger")!;
+	const command = shelf.querySelector(".extension-status-command")!;
+	return { dom, controller, shelf, details, install, trigger, command };
+}
+
+test("T371 スクリプト読込前や表示失敗中に開いた内訳は枠ごと隠し、その後の timeline は開閉できる", () => {
+	for (const timing of ["before", "fallback"]) {
+		const { dom, controller, shelf, details, install, trigger } = detailsShelf();
+		controller.setWidget("timeline", ["entry"]);
+		if (timing === "fallback") {
+			controller.setWidget(details.key, ["broken"]);
+			install();
+			assert.equal(trigger.hasAttribute(HIDDEN), false);
+			assert.equal(shelf.querySelector(".pi-quota-bar"), null);
+		}
+		controller.toggleWidget(details.key);
+		if (timing === "before") install();
+		else controller.setWidget(details.key, details.lines);
+		dom.advance(60);
+		const panel = shelf.querySelector(".extension-widget-panels section.extension-widget-panel")!;
+		assert.equal(panel.id, trigger.getAttribute("aria-controls"));
+		assert.equal(panel.getAttribute("aria-labelledby"), trigger.id);
+		assert.equal(shelf.querySelectorAll(".qb-ring").length, 4);
+		assert.equal(panel.getAttribute(HIDDEN), "1", timing);
+		assert.equal(trigger.getAttribute(HIDDEN), "1", timing);
+		controller.toggleWidget("timeline");
+		dom.advance(60);
+		assert.equal(shelf.querySelector(".extension-widget-panel")?.textContent, "entry");
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 1);
+		assert.equal(trigger.getAttribute(HIDDEN), "1");
+		controller.toggleWidget("timeline");
+		dom.advance(60);
+		assert.equal(shelf.querySelector(".extension-widget-panel"), null);
+		assert.deepEqual(dom.warnings, []);
+	}
+});
