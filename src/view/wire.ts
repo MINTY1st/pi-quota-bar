@@ -31,7 +31,7 @@ function segment(id: string, name: string, state: ProviderState): string {
 	const tokens = [id, `n=${normalizeScope(name) ?? id}`, `s=${state.status}`];
 	if (state.status === "error" && state.errorCode !== null) tokens.push(`e=${state.errorCode}`);
 	if (state.fetchedAt !== null) tokens.push(`t=${seconds(state.fetchedAt)}`);
-	return [...tokens, ...state.windows.map(windowToken)].join(" ");
+	return [...tokens, ...state.windows.filter((window) => window.kind !== "wke").map(windowToken)].join(" ");
 }
 
 /** 表示するプロバイダが無ければ undefined（ステータスを消す） */
