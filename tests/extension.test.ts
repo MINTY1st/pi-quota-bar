@@ -528,3 +528,35 @@ test("T315 timeline 同居のチャンクで自分のブロックだけをその
 	assert.equal(reapplied.exitCode, 0);
 	assert.equal(files.read(LAYOUT), `${CHUNK}${timelineBlock}\n${MARKER_START}${buildBarScript()}${MARKER_END}\n`);
 });
+
+test("T378 未適用タブは要約と手で開閉できる内訳を残し、印も内訳の語・日時・コード・旧形式も露出しない", async () => {
+	const adapters = [staticAdapter("claude-code", "Claude", [okResult(46)]), staticAdapter("gemini-app", "Gemini", [{ kind: "error", code: "GEMINI_TEST" }])];
+	const { host, files, clock } = harness({ piWeb: true, adapters });
+	const cached = files.read(LAYOUT)!;
+	const session = fakeSession();
+	await host.emit("session_start", session.context);
+	await settle();
+	const dom = new FakeDom(clock.now);
+	const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	const { shelf } = controller;
+	vm.runInNewContext(cached, { self: dom.window, window: dom.window, document: dom.document });
+	for (const event of session.events) {
+		if (event.method === "setWidget") controller.setWidget(event.key, event.lines);
+		else controller.setStatus(event.key, event.text);
+		dom.advance(60);
+		assert.doesNotMatch(shelf.outerHTML, /qb1|Checked|Fade after|Reset \(UTC\)|GEMINI_TEST|\d{4}-\d\d-\d\d|data-pi-quota-bar/);
+	}
+	const summary = "Quota: Claude 46% · Gemini !";
+	assert.equal(shelf.querySelector(".extension-status-command")?.textContent, summary);
+	assert.equal(shelf.querySelector("pre.extension-footer")?.textContent, summary);
+	const trigger = shelf.querySelector(".extension-widget-trigger")!;
+	assert.equal(trigger.textContent, "Quota details");
+	assert.equal(trigger.getAttribute("aria-expanded"), "false");
+	controller.toggleWidget("Quota details");
+	assert.equal(trigger.getAttribute("aria-expanded"), "true");
+	assert.match(shelf.querySelector(".extension-widget-content")!.textContent, /Checked [\s\S]+GEMINI_TEST/);
+	controller.toggleWidget("Quota details");
+	assert.equal(trigger.getAttribute("aria-expanded"), "false");
+	assert.equal(shelf.querySelector(".extension-widget-panel"), null);
+	assert.equal(dom.document.querySelectorAll("[data-pi-quota-bar-hidden]").length, 0);
+});
