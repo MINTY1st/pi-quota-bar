@@ -114,6 +114,7 @@ export function harness(overrides: HarnessOptions = {}) {
 	const config = overrides.config ?? configWith();
 	const adapters = overrides.adapters ?? [staticAdapter("claude-code", "Claude", [okResult(46)], true), staticAdapter("gemini-app", "Gemini", [okResult(60)]), staticAdapter("antigravity", "Antigravity", [okResult(23)])];
 	const disk = { value: { v: 1, providers: {} } as Snapshot };
+	const environment = overrides.environment ?? {};
 	const collector =
 		overrides.collector ??
 		createCollector({
@@ -121,9 +122,8 @@ export function harness(overrides: HarnessOptions = {}) {
 			config: () => config,
 			now: () => clock.now,
 			store: { read: () => disk.value, write: (snapshot) => void (disk.value = snapshot) },
-			context: { environment: {}, homeDirectory: HOME, stateDirectory: STATE, readFile: () => undefined, run: async () => ({ stdout: "" }), importModule: async () => ({}), request: async () => ({ status: 200, body: "" }) },
+			context: { environment, homeDirectory: HOME, stateDirectory: STATE, readFile: files.read, run: async () => ({ stdout: "" }), importModule: async () => ({}), request: async () => ({ status: 200, body: "" }) },
 		});
-	const environment = overrides.environment ?? {};
 	const options: ExtensionOptions = {
 		files,
 		stateDirectory: STATE,

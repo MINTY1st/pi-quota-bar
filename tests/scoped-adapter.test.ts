@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { claudeCodeAdapter } from "../src/providers/claude-code.ts";
+import { buildDetailsTable } from "../src/view/details.ts";
 import { configWith, fakeContext } from "./support/fixtures.ts";
-import { estimate, limits, now, saved, scopedPath, sink, sinkPath, weekly } from "./support/scoped.ts";
+import { estimate, limits, names, now, saved, scopedPath, sink, sinkPath, snapshot, weekly } from "./support/scoped.ts";
 
 const base = { kind: "ok", observedAt: now, windows: [weekly] };
 const withEstimate = { ...base, windows: [weekly, estimate] };
@@ -91,5 +92,15 @@ test("T339 statusLine が Fable の週枠を渡したときはその値だけを
 		const reported = { ...limits, [key]: { used: 28, resetsAt: null } };
 		const files = { [scopedPath]: JSON.stringify(saved), [sinkPath]: JSON.stringify({ v: 1, observedAt: now, limits: reported }) };
 		assert.deepEqual(await fetchState(files), { ...base, windows: [weekly, { ...weekly, scope, remainingPercent: 72, resetsAt: null }] });
+	}
+});
+
+test("T340 使い切りと未使用の推定も残量 0% と 100% の行で出す", async () => {
+	for (const [used, remainingPercent] of [[100, 0], [0, 100]]) {
+		const result = await withScoped({ ...saved, limit: { ...saved.limit, used } });
+		assert.equal(result.kind, "ok");
+		assert.deepEqual(result.windows, [weekly, { ...estimate, remainingPercent }]);
+		const table = buildDetailsTable(snapshot(result.windows), configWith(), names, now);
+		assert.ok(table?.lines.some((line) => line.startsWith(`  Fable week (estimate) | ${remainingPercent}% | `)));
 	}
 });

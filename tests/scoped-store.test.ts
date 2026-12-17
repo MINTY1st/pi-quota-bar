@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
+import { run } from "../src/cli.ts";
 import { createCollector } from "../src/core/collector.ts";
 import { claudeCodeAdapter } from "../src/providers/claude-code.ts";
 import type { Snapshot } from "../src/core/model.ts";
@@ -47,4 +48,27 @@ test("T364 収集した推定はメモリと購読者には渡すが、保存先
 	assert.deepEqual(updates, [snapshot([weekly, estimate])]);
 	assert.doesNotMatch(files.read(disk)!, /wke/);
 	assert.deepEqual(collector().snapshot(), snapshot([weekly]));
+});
+
+test("T365 CLI は show --refresh だけで推定を示し、読み直しの後もディスクに推定を残さない", async () => {
+	const config = join(STATE, "config.json");
+	const files = memoryFiles({ [sinkPath]: sink, [scopedPath]: JSON.stringify(saved), [config]: JSON.stringify({ providers: ["claude-code"] }) });
+	writeSnapshot(files, STATE, snapshot([weekly]));
+	const context = {
+		...fakeContext().context,
+		files,
+		environment: { PI_QUOTA_BAR_STATE_DIR: STATE, PI_QUOTA_BAR_CONFIG: config },
+		cwd: STATE,
+		execPath: process.execPath,
+		now: () => now,
+	};
+	const before = await run(["show"], context);
+	assert.equal(before.exitCode, 0);
+	assert.match(before.lines.join("\n"), /Week +46%/);
+	assert.doesNotMatch(before.lines.join("\n"), /Fable/);
+	const refreshed = await run(["show", "--refresh"], context);
+	assert.equal(refreshed.exitCode, 0);
+	assert.match(refreshed.lines.join("\n"), /Fable week \(estimate\) +58%/);
+	assert.doesNotMatch(files.read(disk)!, /wke/);
+	assert.deepEqual((await run(["show"], context)).lines, before.lines);
 });

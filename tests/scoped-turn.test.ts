@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
+import { claudeCodeAdapter } from "../src/providers/claude-code.ts";
 import { fakeSession, harness, settle } from "./support/extension-harness.ts";
 import { configWith, STATE } from "./support/fixtures.ts";
-import { fable, now, response, saved, valid } from "./support/scoped.ts";
+import { fable, now, response, saved, sink, sinkPath, valid } from "./support/scoped.ts";
 
 const path = join(STATE, "claude-code-scoped.json");
 
@@ -110,4 +111,20 @@ test("T368 欠測で別の設定の控えは消さず、保持の判定では控
 	await turn({ ...fable, model: "claude-opus-5-5" });
 	assert.deepEqual(reads, []);
 	assert.deepEqual(files.writes, []);
+});
+
+test("T341 turn_end の 1.5 秒後に内訳表に現れ、次の Fable の応答で欠測なら消える", async () => {
+	const { turn, files, session, advance } = await start(true, { piWeb: true, adapters: [claudeCodeAdapter] });
+	files.stored.set(sinkPath, sink);
+	const lines = () => session.widgets.at(-1)?.[1] ?? [];
+	const row = `  ${valid.display.labelEn} | 58% | ${valid.display.resetUtc}`;
+	await turn(response);
+	await advance(1499);
+	assert.ok(!lines().includes(row));
+	await advance(1);
+	assert.ok(lines().includes(row));
+	await turn(fable);
+	await advance(1500);
+	assert.ok(!lines().includes(row));
+	assert.ok(lines().some((line) => line.startsWith("  Week | 46% |")));
 });
