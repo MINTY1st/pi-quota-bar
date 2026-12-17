@@ -821,20 +821,29 @@ function ownDetailsPanel(trigger: Element): Element | null {
 	return panel.getAttribute("aria-labelledby") === trigger.id ? panel : null;
 }
 
-function hideDetails(trigger: Element | null): void {
+function collectDetails(targets: Set<Element>, trigger: Element | null): void {
 	if (!trigger) return;
 	if (trigger.getAttribute("aria-expanded") === "true" || trigger.classList.contains("is-expanded")) {
 		// パネルが残ったまま閉じる操作だけを奪わない。
 		const panel = ownDetailsPanel(trigger);
 		if (!panel) return;
-		panel.setAttribute(SETTINGS.hiddenAttribute, "1");
+		targets.add(panel);
 	}
-	trigger.setAttribute(SETTINGS.hiddenAttribute, "1");
+	targets.add(trigger);
+}
+
+function syncDetails(view: BarView, targets: Set<Element>): void {
+	const attribute = SETTINGS.hiddenAttribute;
+	for (const target of targets) target.setAttribute(attribute, "1");
+	for (const element of view.document.querySelectorAll(`[${attribute}]`)) {
+		if (!targets.has(element)) element.removeAttribute(attribute);
+	}
 }
 
 export function scan(view: BarView, state: BarState): void {
 	const items = view.document.querySelectorAll(".extension-status-item");
 	const triggers: Element[] = [];
+	const targets = new Set<Element>();
 	state.bars = [];
 	for (let index = 0; index < items.length; index++) {
 		const item = items[index];
@@ -842,10 +851,11 @@ export function scan(view: BarView, state: BarState): void {
 		if (resolved.trigger && triggers.indexOf(resolved.trigger) < 0) triggers.push(resolved.trigger);
 		if (resolved.model) {
 			ensureStyle(view);
-			if (renderItem(view, state, item, resolved.model)) hideDetails(resolved.trigger);
+			if (renderItem(view, state, item, resolved.model)) collectDetails(targets, resolved.trigger);
 		} else if (item.hasAttribute("data-pi-quota-bar")) restoreItem(item);
 	}
 	watchTriggers(state, triggers);
+	syncDetails(view, targets);
 	removeStrays(view);
 	state.bars = state.bars.filter((group) => view.document.body.contains(group.bar));
 	if (state.openId !== "" && !entryForBar(state, state.openBar, state.openId)) closePopover(view, state);
@@ -997,7 +1007,7 @@ export function installBar(view: BarView): BarState {
 	return state;
 }
 
-const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, selectedPercentAfter, shownPercentPossible, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, visibleWindows, countsForRing, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, isQuotaCommandButton, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, ownDetailsPanel, hideDetails, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
+const EMBEDDED = [tableOf, padTwo, formatUtcSec, messagesOf, escapeHtml, formatAgo, formatRemaining, windowLabel, readHead, readWindow, readField, readToken, readSegment, parseWire, parseUtcSec, providerIdForName, kindForTableLabel, parseFadeSeconds, parseTableRingLine, parseTableChecked, parseTableStatus, parseTableProviderLine, parsePercentCell, parseResetCell, parseTableWindowLine, selectedPercentAfter, shownPercentPossible, summaryTokenConsistent, summaryMatchesProviders, isCleanTableLines, appendTableWindow, appendTableProvider, collectTableProviders, tableLanguageForKey, parseDetailsTable, clampPercent, levelOf, isPastReset, visibleWindows, countsForRing, ringOf, iconKeyOf, glyphSvg, ringSvg, ringLabel, barHtml, rowHtml, noteOf, popoverHtml, styleText, ensureStyle, isCommandItem, sourceText, ownBar, restoreItem, ownData, isQuotaCommandButton, summaryInfoOfCommand, triggersContainerOf, isTriggerButton, findShelfSlot, readShelfWidgetsArray, copyOwnedLines, readWidgetLinesAt, readCommandModel, resolveItemModel, watchTriggers, entryForBar, renderItem, ownDetailsPanel, collectDetails, syncDetails, scan, removeStrays, syncExpanded, ringFor, placePopover, renderPopover, openPopover, closePopover, closeLater, targetOf, onEnter, onLeave, onClick, installBar];
 
 /** チャンクの末尾に足すスクリプト。失敗しても、Pi Web の画面は元のまま動く。版ごとに固定の文字列で、利用者の値を含まない */
 export function buildBarScript(): string {

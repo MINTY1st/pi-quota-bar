@@ -705,3 +705,40 @@ test("T372 開いた内訳のパネルを同じ棚で一意に確定できなけ
 		assert.deepEqual(dom.warnings, [], label);
 	}
 });
+
+test("T373 破損・不一致・未知の props・重複・描画失敗で印を外し、復旧時だけ戻す。旧形式は対象外", () => {
+	for (const failure of ["table", "summary", "props", "duplicate", "render"]) {
+		const { dom, controller, shelf, details, install, trigger, command } = detailsShelf();
+		controller.toggleWidget(details.key);
+		install();
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 2);
+		const duplicate = dom.createElement("div");
+		duplicate.className = "extension-widget-triggers";
+		const label = failure === "summary" ? "Quota: Claude 90%" : details.summary;
+		if (failure === "table") controller.setWidget(details.key, ["broken"]);
+		if (failure === "summary") controller.setStatus("command:/quota", label);
+		if (failure === "props") Object.defineProperty(shelf, controller.propsKey, { value: {} });
+		if (failure === "duplicate") shelf.appendChild(duplicate);
+		if (failure === "render") {
+			const bar = shelf.querySelector(".pi-quota-bar")!;
+			Object.defineProperty(bar, "innerHTML", { get() { throw new Error("render failed"); } });
+		}
+		dom.mutate();
+		dom.advance(60);
+		assert.equal(command.textContent, label, failure);
+		assert.equal(command.hasAttribute("data-pi-quota-bar"), false, failure);
+		assert.equal(shelf.querySelector(".pi-quota-bar"), null, failure);
+		assert.equal(shelf.querySelector(".extension-widget-trigger"), trigger);
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 0, failure);
+		duplicate.remove();
+		controller.setStatus("command:/quota", details.summary);
+		controller.setWidget(details.key, details.lines);
+		dom.advance(60);
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 2, failure);
+		controller.setStatus("command:/quota", "qb1 lang=en ring=lowest stale=1800 | claude-code n=Claude s=ok t=1765702800 wk=46@1766016000");
+		dom.advance(60);
+		assert.equal(shelf.querySelectorAll(".qb-ring").length, 1);
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 0);
+		assert.deepEqual(dom.warnings, []);
+	}
+});
