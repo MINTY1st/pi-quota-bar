@@ -553,7 +553,7 @@ function attachForbiddenBrowserApis(dom: FakeDom, tripped: string[]): void {
 	Object.defineProperty(dom.document, "cookie", trap("document.cookie"));
 }
 
-function attachShelfSentinels(shelf: Record<string, unknown>, propsKey: string, ownSlot: number, tripped: string[]): void {
+function attachShelfSentinels(shelf: object, propsKey: string, ownSlot: number, tripped: string[]): void {
 	const trap = (label: string) => ({
 		get() {
 			tripped.push(label);
@@ -564,7 +564,7 @@ function attachShelfSentinels(shelf: Record<string, unknown>, propsKey: string, 
 	Object.defineProperty(shelf, "__reactFiber$99aa", trap("shelf.__reactFiber$"));
 	Object.defineProperty(shelf, "__reactContainer$99aa", trap("shelf.__reactContainer$"));
 	Object.defineProperty(shelf, "unrelatedField", trap("shelf.unrelatedField"));
-	const shelfProps = shelf[propsKey] as { className?: unknown; children: unknown[] };
+	const shelfProps = Reflect.get(shelf, propsKey) as { className?: unknown; children: unknown[] };
 	Object.defineProperty(shelfProps, "className", trap("shelfProps.className"));
 	const children = shelfProps.children;
 	Object.defineProperty(children, "1", trap("children[1] (footer)"));
@@ -584,6 +584,15 @@ function attachShelfSentinels(shelf: Record<string, unknown>, propsKey: string, 
 	Object.defineProperty(ownRecord, "placement", trap("ownRecord.placement"));
 	Object.freeze(ownRecord.lines);
 	Object.freeze(ownRecord);
+	widgetChild.props.widgets = new Proxy(widgets, {
+		getOwnPropertyDescriptor(target, key) {
+			if (key !== String(ownSlot) && key !== "length") tripped.push(`descriptor of ${String(key)}`);
+			return Reflect.getOwnPropertyDescriptor(target, key);
+		},
+		set() { tripped.push("widgets write"); return false; },
+	});
+	Object.freeze(widgets);
+	Object.freeze(children);
 	Object.freeze(widgetChild.props);
 	Object.freeze(widgetChild);
 	Object.freeze(shelfProps);
@@ -620,7 +629,7 @@ test("T317 同じ棚の自分の位置だけを参照し、前後に空のウィ
 			throw new Error("automatic trigger click is forbidden");
 		};
 	}
-	attachShelfSentinels(targetShelf.shelf as unknown as Record<string, unknown>, targetShelf.propsKey, 2, tripped);
+	attachShelfSentinels(targetShelf.shelf, targetShelf.propsKey, 2, tripped);
 
 	vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
 	dom.advance(60);
@@ -848,4 +857,38 @@ test("T375 複数の棚と入れ子でも、描画できた棚のトリガーと
 	assert.equal(nested.trigger.getAttribute(HIDDEN), "1");
 	assert.equal(nested.shelf.querySelector(".extension-widget-panel")?.getAttribute(HIDDEN), "1");
 	assert.deepEqual(outer.dom.warnings, []);
+});
+
+test("T376 印以外のウィジェット変更、イベントの発火や横取り、他の props や Fiber の参照を番兵で検知する", () => {
+	const { dom, shelf, controller, trigger, details, command } = detailsShelf();
+	controller.setWidget("timeline", ["entry"]);
+	controller.toggleWidget(details.key);
+	const panel = shelf.querySelector(".extension-widget-panel")!;
+	const timeline = shelf.querySelectorAll(".extension-widget-trigger")[1]!;
+	const tripped: string[] = [];
+	attachShelfSentinels(shelf, controller.propsKey, 0, tripped);
+	for (const target of [trigger, timeline, panel, dom.document, dom.window]) {
+		for (const method of ["click", "dispatchEvent", "remove", "after", "appendChild"]) {
+			Object.defineProperty(target, method, { value: () => tripped.push(method) });
+		}
+	}
+	const containers = [shelf.querySelector(".extension-widget-panels")!, shelf.querySelector(".extension-widget-triggers")!];
+	const original = containers.map((node) => node.outerHTML);
+	vm.runInNewContext(`"use strict";${buildBarScript()}`, { window: dom.window, document: dom.document });
+	assert.equal(trigger.getAttribute(HIDDEN), "1");
+	assert.equal(panel.getAttribute(HIDDEN), "1");
+	assert.equal(timeline.hasAttribute(HIDDEN), false);
+	assert.equal(dom.events.length, 0);
+	const click = dom.dispatch("click", timeline);
+	assert.equal(click.defaultPrevented, false);
+	assert.equal(click.propagationStopped, false);
+	command.textContent = "unrelated";
+	dom.mutate();
+	dom.advance(60);
+	assert.equal(dom.events.length, 1);
+	assert.deepEqual(containers.map((node) => node.outerHTML), original);
+	assert.equal(shelf.querySelector(".extension-widget-panel"), panel);
+	assert.equal(shelf.querySelector(".extension-widget-trigger"), trigger);
+	assert.deepEqual(dom.warnings, []);
+	assert.deepEqual(tripped, []);
 });
