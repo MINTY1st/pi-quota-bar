@@ -7,7 +7,7 @@ import { buildDetailsTable } from "../src/view/details.ts";
 import type { ProviderState, QuotaWindow, Snapshot } from "../src/core/model.ts";
 import { displayNames } from "../src/providers/registry.ts";
 import { FakeDom } from "./support/fake-dom.ts";
-import type { PiWebVersion } from "./support/fake-dom.ts";
+import type { FakeNode, PiWebVersion } from "./support/fake-dom.ts";
 import { configWith, decoyToken } from "./support/fixtures.ts";
 
 const NAMES = displayNames();
@@ -673,5 +673,35 @@ test("T371 スクリプト読込前や表示失敗中に開いた内訳は枠ご
 		dom.advance(60);
 		assert.equal(shelf.querySelector(".extension-widget-panel"), null);
 		assert.deepEqual(dom.warnings, []);
+	}
+});
+
+test("T372 開いた内訳のパネルを同じ棚で一意に確定できなければ、リングを描いても両方を残す", () => {
+	const cases: Record<string, (panel: FakeNode, trigger: FakeNode) => void> = {
+		missing: (panel) => panel.remove(),
+		duplicate: (panel) => {
+			panel.parentNode!.appendChild(panel.owner.createElement("section")).className = "extension-widget-panel";
+		},
+		nested: (panel) => {
+			const nested = panel.parentNode!.appendChild(panel.owner.createElement("div"));
+			nested.className = "extension-status-shelf";
+			nested.appendChild(panel);
+		},
+		wrongTag: (panel) => { panel.parentNode!.innerHTML = panel.outerHTML.replaceAll("section", "div"); },
+		wrongId: (panel) => { panel.id = "unrelated"; },
+		wrongLabel: (panel) => panel.setAttribute("aria-labelledby", "unrelated"),
+		emptyPanelId: (panel, trigger) => { panel.id = ""; trigger.setAttribute("aria-controls", ""); },
+		emptyTriggerId: (panel, trigger) => { trigger.id = ""; panel.setAttribute("aria-labelledby", ""); },
+		classOnly: (panel, trigger) => { panel.remove(); trigger.setAttribute("aria-expanded", "false"); },
+		ariaOnly: (panel, trigger) => { panel.remove(); trigger.className = "extension-widget-trigger"; },
+	};
+	for (const [label, change] of Object.entries(cases)) {
+		const { controller, shelf, details, install, trigger, dom } = detailsShelf();
+		controller.toggleWidget(details.key);
+		change(shelf.querySelector(".extension-widget-panel")!, trigger);
+		install();
+		assert.equal(shelf.querySelectorAll(".qb-ring").length, 4, label);
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 0, label);
+		assert.deepEqual(dom.warnings, [], label);
 	}
 });
