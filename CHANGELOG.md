@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Hide the `Quota details` button and its open table in Pi Web when the current script draws the rings. Ring popovers, `/quota` and the text fallback remain available.
 - Show `Fable week (estimate)` in `/quota`, the Claude panel and Pi Web's quota details after a compatible `pi-claude-code-tui` response, without changing rings or the summary.
 
 ## 0.2.1
