@@ -560,3 +560,41 @@ test("T378 未適用タブは要約と手で開閉できる内訳を残し、印
 	assert.equal(shelf.querySelector(".extension-widget-panel"), null);
 	assert.equal(dom.document.querySelectorAll("[data-pi-quota-bar-hidden]").length, 0);
 });
+
+test("T379 v0.2.1 の英日両方の要約・内訳キー・行・送信順・終了時の消去を保つ", async () => {
+	const samples = [
+		{
+			locale: "en", key: "Quota details", lines: [
+				"Quota: Claude 46%",
+				"Ring: lowest remaining · Fade after 1800 seconds",
+				"Limit [group] | Left | Reset (UTC)",
+				"Claude · Checked 2025-12-11 05:13:20 UTC",
+				"  5h | 46% | 2025-12-11 06:13:20",
+			],
+		},
+		{
+			locale: "ja", key: "残量の内訳", lines: [
+				"残量: Claude 46%",
+				"リング: 最小残量 · 薄くなるまで 1800秒",
+				"枠 [グループ] | 残量 | リセット (UTC)",
+				"Claude · 取得 2025-12-11 05:13:20 UTC",
+				"  5時間 | 46% | 2025-12-11 06:13:20",
+			],
+		},
+	] as const;
+	for (const { locale, key, lines } of samples) {
+		const config = configWith({ providers: ["claude-code"], locale });
+		const { host } = harness({ piWeb: true, adapters: [staticAdapter("claude-code", "Claude", [okResult(46)], true)], config });
+		const session = fakeSession();
+		await host.emit("session_start", session.context);
+		await settle();
+		await host.emit("session_shutdown", session.context);
+		assert.deepEqual(session.events, [
+			{ method: "setStatus", key: "command:/quota", text: undefined },
+			{ method: "setStatus", key: "command:/quota", text: lines[0] },
+			{ method: "setWidget", key, lines },
+			{ method: "setStatus", key: "command:/quota", text: undefined },
+			{ method: "setWidget", key, lines: undefined },
+		]);
+	}
+});
