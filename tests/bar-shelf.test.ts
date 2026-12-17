@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { buildBarScript, installBar, renderItem } from "../src/pi-web/bar.ts";
+import { SETTINGS, buildBarScript, installBar, renderItem, styleText } from "../src/pi-web/bar.ts";
 import type { BarView } from "../src/pi-web/bar.ts";
 import { buildDetailsTable } from "../src/view/details.ts";
 import type { ProviderState, QuotaWindow, Snapshot } from "../src/core/model.ts";
@@ -108,6 +108,21 @@ test("T369 各版・フッター・到着順で4社のリングを描けたら�
 				}
 			}
 		}
+	}
+});
+
+test("T370 印・パネルの枠・単独のトリガー群を隠す規則を分け、埋め込みスクリプトにも同じ CSS を入れる", () => {
+	const shelf = runVersionOrderCase("0.22.1", true, "script-first");
+	const css = styleText();
+	assert.equal(shelf.owner.document.querySelector("#pi-quota-bar-style")?.textContent, css);
+	for (const selector of [
+		`.extension-widget-trigger[${HIDDEN}], .extension-widget-panel[${HIDDEN}]`,
+		`.extension-widget-panels:has(> .extension-widget-panel[${HIDDEN}])`,
+		`.extension-widget-triggers:not(:has(> .extension-widget-trigger:not([${HIDDEN}])))`,
+	]) {
+		const rule = `${selector} { display: none !important }`;
+		assert.ok(SETTINGS.css.includes(rule), rule);
+		assert.ok(css.split("\n").includes(rule), rule);
 	}
 });
 

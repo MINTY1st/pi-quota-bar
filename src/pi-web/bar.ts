@@ -142,6 +142,8 @@ export const SETTINGS = {
 		".extension-status-item[data-pi-quota-bar] { display: inline-flex; align-items: center; padding: 0 8px }",
 		".extension-status-item.extension-status-command[data-pi-quota-bar] { display: none !important }",
 		".extension-widget-trigger[data-pi-quota-bar-hidden], .extension-widget-panel[data-pi-quota-bar-hidden] { display: none !important }",
+		".extension-widget-panels:has(> .extension-widget-panel[data-pi-quota-bar-hidden]) { display: none !important }",
+		".extension-widget-triggers:not(:has(> .extension-widget-trigger:not([data-pi-quota-bar-hidden]))) { display: none !important }",
 		".pi-quota-bar[data-qb-beside] { display: inline-flex; align-items: center; padding: 0 8px }",
 		".pi-quota-bar .qb-pill { display: inline-flex; gap: 2px; align-items: center }",
 		".pi-quota-bar .qb-ring { display: inline-flex; padding: 1px; margin: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; line-height: 0 }",
