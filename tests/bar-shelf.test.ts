@@ -825,3 +825,27 @@ test("T374 消去・作り直し・棚やセッションの交代・例外で印
 	assert.equal(replacement.hasAttribute(HIDDEN), false);
 	assert.deepEqual(dom.warnings, []);
 });
+
+test("T375 複数の棚と入れ子でも、描画できた棚のトリガーと対応するパネルだけに印を付ける", () => {
+	const outer = detailsShelf();
+	const nested = detailsShelf(outer.dom);
+	const sibling = detailsShelf(outer.dom);
+	outer.shelf.appendChild(nested.shelf);
+	for (const tab of [outer, nested, sibling]) tab.controller.toggleWidget(tab.details.key);
+	nested.controller.setWidget(nested.details.key, ["broken"]);
+	sibling.controller.setStatus("command:/quota", undefined);
+	outer.install();
+	const marked = () => outer.dom.document.querySelectorAll(`[${HIDDEN}]`);
+	assert.equal(marked().length, 2);
+	assert.equal(outer.trigger.getAttribute(HIDDEN), "1");
+	assert.equal(outer.shelf.querySelector(".extension-widget-panel")?.getAttribute(HIDDEN), "1");
+	for (const tab of [nested, sibling]) assert.equal(tab.shelf.querySelectorAll(`[${HIDDEN}]`).length, 0);
+	outer.controller.setStatus("command:/quota", undefined);
+	nested.controller.setWidget(nested.details.key, nested.details.lines);
+	outer.dom.advance(60);
+	assert.equal(marked().length, 2);
+	assert.ok(marked().every((node) => nested.shelf.contains(node)));
+	assert.equal(nested.trigger.getAttribute(HIDDEN), "1");
+	assert.equal(nested.shelf.querySelector(".extension-widget-panel")?.getAttribute(HIDDEN), "1");
+	assert.deepEqual(outer.dom.warnings, []);
+});
