@@ -378,11 +378,29 @@ function hasNoExposedDetails(shelf) {
 	return !DETAIL_LEAK_PATTERN.test(combined);
 }
 
-function createShelfTab(FakeDom, chunk) {
+const HIDDEN = "data-pi-quota-bar-hidden";
+
+function prepareShelfTab(FakeDom, chunk, options) {
 	const dom = new FakeDom(Date.now());
-	const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
-	vm.runInNewContext(chunk, { self: dom.window, window: dom.window, document: dom.document });
-	return { dom, controller, shelf: controller.shelf };
+	const controller = dom.createPiWebShelf(options);
+	const load = () => vm.runInNewContext(chunk, { self: dom.window, window: dom.window, document: dom.document });
+	return { dom, controller, shelf: controller.shelf, load };
+}
+
+function createShelfTab(FakeDom, chunk) {
+	const tab = prepareShelfTab(FakeDom, chunk, { version: "0.22.1", withFooter: true });
+	tab.load();
+	return tab;
+}
+
+function checkDetailsMarks(context, tab, expanded = false) {
+	const trigger = tab.shelf.querySelectorAll(".extension-widget-trigger").find((node) => node.textContent === "Quota details");
+	expect(context, trigger?.getAttribute(HIDDEN) === "1" && trigger.getAttribute("aria-expanded") === String(expanded), "current tab must hide the Quota details trigger after rendering rings without changing selection");
+	if (expanded) {
+		const panel = tab.shelf.querySelector("section.extension-widget-panel");
+		expect(context, panel?.getAttribute(HIDDEN) === "1" && panel.id === trigger.getAttribute("aria-controls") && panel.getAttribute("aria-labelledby") === trigger.id, "current tab must hide its open Quota details panel");
+	}
+	expect(context, tab.dom.document.querySelectorAll(`[${HIDDEN}]`).length === (expanded ? 2 : 1), "other triggers and panels must remain unmarked");
 }
 
 function applyUiEvent(tab, event) {
@@ -399,7 +417,7 @@ function verifyCurrentTabRings(context, tab, estimated = false) {
 	expect(context, bars.length === 1 && bars[0].getAttribute("data-qb-beside") === "1", "current tab must render one ring bar beside command:/quota");
 	const rings = bars[0].querySelectorAll("[data-qb-provider]").map((node) => `${node.getAttribute("data-qb-provider")}:${/stroke-dasharray="([^"]+)"/.exec(node.innerHTML)?.[1]}`);
 	expect(context, rings.join(",") === "claude-code:34.68 75.40,gemini-app:45.24 75.40,antigravity:17.34 75.40,openai-codex:49.76 75.40", `four rings in the configured order with the expected arcs (got ${rings.join(",")})`);
-	expect(context, tab.shelf.querySelector(".extension-widget-trigger")?.getAttribute("data-pi-quota-bar-hidden") === "1", "current tab must hide the Quota details trigger after rendering rings");
+	checkDetailsMarks(context, tab);
 	tab.dom.dispatch("mouseover", ring("claude-code"));
 	const panel = popover()?.textContent ?? "";
 	if (estimated) expect(context, /Claude.*5h95%.*Week46%.*Fable week \(estimate\)58%/.test(panel), "Claude panel must show Fable week (estimate) at 58%");
@@ -412,16 +430,26 @@ function verifyCurrentTabRings(context, tab, estimated = false) {
 	tab.dom.dispatch("mouseout", ring("gemini-app"), tab.dom.document.body);
 	tab.dom.advance(500);
 	expect(context, popover()?.getAttribute("aria-label") === "Gemini", "clicking a ring must pin its popover");
+	tab.dom.dispatch("click", ring("gemini-app"));
+	expect(context, popover() === null, "clicking the same ring must close the pinned popover");
+	tab.dom.dispatch("click", ring("gemini-app"));
+	expect(context, popover() !== null, "a closed popover must reopen");
 	tab.dom.dispatch("click", tab.dom.document.body);
 	expect(context, popover() === null, "clicking outside must close the pinned popover");
 }
 
-function assertTabState(context, tabs, currentSummary, allowed) {
+function assertTabState(context, tabs, currentSummary, currentWidget, allowed) {
 	for (const tab of [tabs.cachedTab, tabs.reloadedTab, tabs.currentTab]) {
 		expect(context, hasNoExposedDetails(tab.shelf), "shelf attributes and footer must not expose details, codes, timestamps or wire text");
 	}
-	expect(context, tabs.cachedTab.dom.document.querySelector(".pi-quota-bar") === null, "cached chunk tab must not render rings");
-	expect(context, tabs.reloadedTab.dom.document.querySelector(".pi-quota-bar") === null, "reloaded cached chunk tab must not render rings");
+	for (const tab of [tabs.cachedTab, tabs.reloadedTab]) {
+		expect(context, tab.dom.document.querySelector(".pi-quota-bar") === null, "cached chunk tab must not render rings");
+		expect(context, tab.dom.document.querySelector(`[${HIDDEN}]`) === null, "cached tabs must have no details marks");
+		if (currentWidget !== null) {
+			const trigger = tab.shelf.querySelector(".extension-widget-trigger");
+			expect(context, trigger?.textContent === "Quota details" && trigger.getAttribute("aria-expanded") === "false", "cached tab must show a closed Quota details trigger");
+		}
+	}
 	if (currentSummary === null) return;
 	const matchesAll = allowed.has(currentSummary) && matchesSummaryDom(tabs.cachedTab.shelf, currentSummary) && matchesSummaryDom(tabs.reloadedTab.shelf, currentSummary) && matchesSummaryDom(tabs.currentTab.shelf, currentSummary);
 	expect(context, matchesAll, `cached chunk tab exposed non-summary text: ${String(currentSummary).slice(0, 80)}`);
@@ -444,7 +472,7 @@ function replaySessionEvents(context, events, tabs, allowed) {
 	for (const event of events) {
 		recordSessionEvent(context, state, event);
 		for (const tab of [tabs.cachedTab, tabs.reloadedTab, tabs.currentTab]) applyUiEvent(tab, event);
-		assertTabState(context, tabs, state.currentSummary, allowed);
+		assertTabState(context, tabs, state.currentSummary, state.currentWidget, allowed);
 		if (state.currentSummary === EXPECTED_SUMMARY && state.currentWidget?.[0] === EXPECTED_SUMMARY) {
 			state.peakSummary = state.currentSummary;
 			state.peakWidget = state.currentWidget;
@@ -457,20 +485,66 @@ function replaySessionEvents(context, events, tabs, allowed) {
 	return state;
 }
 
+function checkArrivalOrder(context, tab, order, summary, lines) {
+	const { dom, controller, shelf, load } = tab;
+	controller.setWidget("timeline", ["first", "second"]);
+	if (order === "script-first") load();
+	if (order !== "widget-first") controller.setStatus("command:/quota", summary);
+	if (order === "status-first") load();
+	controller.setWidget("Quota details", lines);
+	if (order === "widget-first") {
+		load();
+		controller.setStatus("command:/quota", summary);
+	}
+	dom.advance(60);
+	expect(context, shelf.querySelectorAll(".pi-quota-bar [data-qb-provider]").length === 4, `arrival order ${order} must render four rings`);
+	expect(context, shelf.querySelector(".extension-widget-panel")?.textContent === "first\nsecond", "timeline panel must remain open");
+	checkDetailsMarks(context, tab);
+}
+
+function checkSummaryFallback(context, tab, summary) {
+	const button = tab.shelf.querySelector(".extension-status-command");
+	expect(context, button?.textContent === summary && !button.hasAttribute("data-pi-quota-bar"), "broken or missing widget must restore the summary button");
+	expect(context, tab.dom.document.querySelector(`[${HIDDEN}]`) === null && tab.shelf.querySelector(".pi-quota-bar") === null, "broken or missing widget must clear all marks and rings");
+}
+
+function checkOpenDetails(context, tab, summary, lines) {
+	const { dom, controller, shelf } = tab;
+	controller.setStatus("command:/quota", summary);
+	controller.setWidget("Quota details", lines);
+	controller.setWidget("timeline", ["entry"]);
+	controller.toggleWidget("Quota details");
+	tab.load();
+	dom.advance(60);
+	expect(context, shelf.querySelectorAll(".qb-ring").length === 4, "open details must not prevent rendering four rings");
+	checkDetailsMarks(context, tab, true);
+	controller.toggleWidget("timeline");
+	dom.advance(60);
+	expect(context, shelf.querySelector(".extension-widget-panel")?.textContent === "entry", "timeline must open after quota details");
+	checkDetailsMarks(context, tab);
+	controller.toggleWidget("timeline");
+	dom.advance(60);
+	expect(context, shelf.querySelector(".extension-widget-panel") === null, "timeline must close normally");
+	controller.setWidget("Quota details", ["broken"]);
+	dom.advance(60);
+	checkSummaryFallback(context, tab, summary);
+	expect(context, shelf.querySelector(".extension-widget-trigger")?.textContent === "Quota details", "broken details must keep their trigger");
+	controller.toggleWidget("Quota details");
+	controller.setWidget("Quota details", lines);
+	dom.advance(60);
+	checkDetailsMarks(context, tab, true);
+	controller.setWidget("Quota details", undefined);
+	dom.advance(60);
+	checkSummaryFallback(context, tab, summary);
+}
+
 function checkArrivalOrders(context, FakeDom, diskChunk, summary, lines) {
-	for (const order of ["script-first", "status-first", "widget-first"]) {
-		const dom = new FakeDom(Date.now());
-		const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
-		if (order === "script-first") vm.runInNewContext(diskChunk, { self: dom.window, window: dom.window, document: dom.document });
-		if (order !== "widget-first") controller.setStatus("command:/quota", summary);
-		if (order === "status-first") vm.runInNewContext(diskChunk, { self: dom.window, window: dom.window, document: dom.document });
-		controller.setWidget("Quota details", lines);
-		if (order === "widget-first") {
-			vm.runInNewContext(diskChunk, { self: dom.window, window: dom.window, document: dom.document });
-			controller.setStatus("command:/quota", summary);
+	for (const version of ["0.20.0", "0.22.0", "0.22.1"]) {
+		for (const withFooter of [false, true]) {
+			const prepare = () => prepareShelfTab(FakeDom, diskChunk, { version, withFooter });
+			for (const order of ["script-first", "status-first", "widget-first"]) checkArrivalOrder(context, prepare(), order, summary, lines);
+			checkOpenDetails(context, prepare(), summary, lines);
 		}
-		dom.advance(60);
-		expect(context, controller.shelf.querySelectorAll(".pi-quota-bar [data-qb-provider]").length === 4, `arrival order ${order} must render four rings`);
 	}
 }
 
@@ -497,7 +571,7 @@ function isTabCleared(tab) {
 	const statusCleared = tab.shelf.querySelector(".extension-status-command") === null && tab.shelf.querySelector("pre.extension-footer") === null && line?.getAttribute("title") === null && line?.getAttribute("aria-label") === null;
 	const widgetCleared = tab.shelf.querySelector(".extension-widget-trigger") === null && tab.shelf.querySelector(".extension-widget-content") === null;
 	const ringsCleared = tab.dom.document.querySelector(".pi-quota-bar") === null && tab.dom.document.querySelector("#pi-quota-bar-popover") === null;
-	return statusCleared && widgetCleared && ringsCleared;
+	return statusCleared && widgetCleared && ringsCleared && tab.dom.document.querySelector(`[${HIDDEN}]`) === null;
 }
 
 function assertSessionCompleted(context, tabs, replay, label) {
@@ -542,7 +616,7 @@ async function checkCachedAndCurrentBrowser(context) {
 		applyUiEvent(tab, { kind: "status", key: "command:/quota", text: EXPECTED_SUMMARY });
 		applyUiEvent(tab, { kind: "widget", key: "Quota details", lines });
 	}
-	assertTabState(context, tabs, EXPECTED_SUMMARY, validShortSummaries());
+	assertTabState(context, tabs, EXPECTED_SUMMARY, lines, validShortSummaries());
 	verifyCurrentTabRings(context, tabs.currentTab, true);
 }
 
