@@ -155,3 +155,12 @@ test("T305 検証 CLI の browser は未適用キャッシュでの再読込と�
 	assert.equal(fullRun.status, 0, fullRun.stdout + fullRun.stderr);
 	assert.equal(fullRun.lines[fullRun.lines.length - 1], "verify: 6 passed, 0 failed");
 });
+
+test("T362 検証 CLI は推定の表示・重複防止・パネル・控えを一巡し、推定の検査失敗も報告する", posixOnly, (testContext) => {
+	const broken = verify(testContext, ["run", "extension"], { PI_QUOTA_BAR_VERIFY_BREAK: "extension" });
+	assert.equal(broken.status, 1);
+	assert.match(broken.stdout, /FAIL extension: .*Fable week \(estimate\).*broken on purpose/);
+	const result = verify(testContext, ["run"]);
+	assert.equal(result.status, 0, result.stdout + result.stderr);
+	assert.deepEqual(result.lines, ["ok sink", "ok extension", "ok cli", "ok patch", "ok browser", "ok secrets", "verify: 6 passed, 0 failed"]);
+});
