@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { buildBarScript, installBar, renderItem } from "../src/pi-web/bar.ts";
+import { SETTINGS, buildBarScript, installBar, renderItem, styleText } from "../src/pi-web/bar.ts";
 import type { BarView } from "../src/pi-web/bar.ts";
 import { buildDetailsTable } from "../src/view/details.ts";
 import type { ProviderState, QuotaWindow, Snapshot } from "../src/core/model.ts";
 import { displayNames } from "../src/providers/registry.ts";
 import { FakeDom } from "./support/fake-dom.ts";
-import type { PiWebVersion } from "./support/fake-dom.ts";
+import type { FakeNode, PiWebVersion } from "./support/fake-dom.ts";
 import { configWith, decoyToken } from "./support/fixtures.ts";
 
 const NAMES = displayNames();
@@ -44,9 +44,11 @@ const SAMPLE_SNAPSHOT: Snapshot = {
 	},
 };
 
-function runVersionOrderCase(version: PiWebVersion, withFooter: boolean, order: "script-first" | "status-first" | "widget-first"): void {
+const HIDDEN = "data-pi-quota-bar-hidden";
+
+function runVersionOrderCase(version: PiWebVersion, withFooter: boolean, order: "script-first" | "status-first" | "widget-first", locale: "en" | "ja" = "en") {
 	const dom = new FakeDom(NOW_AT);
-	const details = buildDetailsTable(SAMPLE_SNAPSHOT, configWith(), NAMES, NOW_AT)!;
+	const details = buildDetailsTable(SAMPLE_SNAPSHOT, configWith({ locale }), NAMES, NOW_AT)!;
 	const controller = dom.createPiWebShelf({ version, withFooter });
 	controller.setStatus("git", "git: main");
 	controller.setStatus("command:/build", "Build");
@@ -90,7 +92,39 @@ function runVersionOrderCase(version: PiWebVersion, withFooter: boolean, order: 
 		assert.equal(footer?.textContent, `git: main · Build · ${details.summary}`);
 		assert.ok(!controller.shelf.querySelector(".extension-status-line")!.textContent.includes("git: main"));
 	}
+	return controller.shelf;
 }
+
+test("T369 各版・フッター・到着順で4社のリングを描けたら、英日とも自分の内訳トリガーだけに印を付ける", () => {
+	for (const version of ["0.20.0", "0.22.0", "0.22.1"] as const) {
+		for (const withFooter of [true, false]) {
+			for (const order of ["script-first", "status-first", "widget-first"] as const) {
+				for (const locale of ["en", "ja"] as const) {
+					const shelf = runVersionOrderCase(version, withFooter, order, locale);
+					const trigger = shelf.querySelectorAll(".extension-widget-trigger")[1]!;
+					assert.equal(trigger.textContent, locale === "en" ? "Quota details" : "残量の内訳");
+					assert.equal(trigger.getAttribute(HIDDEN), "1", `${version} ${withFooter} ${order} ${locale}`);
+					assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 1);
+				}
+			}
+		}
+	}
+});
+
+test("T370 印・パネルの枠・単独のトリガー群を隠す規則を分け、埋め込みスクリプトにも同じ CSS を入れる", () => {
+	const shelf = runVersionOrderCase("0.22.1", true, "script-first");
+	const css = styleText();
+	assert.equal(shelf.owner.document.querySelector("#pi-quota-bar-style")?.textContent, css);
+	for (const selector of [
+		`.extension-widget-trigger[${HIDDEN}], .extension-widget-panel[${HIDDEN}]`,
+		`.extension-widget-panels:has(> .extension-widget-panel[${HIDDEN}])`,
+		`.extension-widget-triggers:not(:has(> .extension-widget-trigger:not([${HIDDEN}])))`,
+	]) {
+		const rule = `${selector} { display: none !important }`;
+		assert.ok(SETTINGS.css.includes(rule), rule);
+		assert.ok(css.split("\n").includes(rule), rule);
+	}
+});
 
 function checkOtherCommandsUntouchedByLegacyPrefix(): void {
 	const legacyWire = "qb1 lang=en ring=lowest stale=1800 | claude-code n=Claude s=ok t=1765702800 wk=46@1766016000";
@@ -519,7 +553,7 @@ function attachForbiddenBrowserApis(dom: FakeDom, tripped: string[]): void {
 	Object.defineProperty(dom.document, "cookie", trap("document.cookie"));
 }
 
-function attachShelfSentinels(shelf: Record<string, unknown>, propsKey: string, ownSlot: number, tripped: string[]): void {
+function attachShelfSentinels(shelf: object, propsKey: string, ownSlot: number, tripped: string[]): void {
 	const trap = (label: string) => ({
 		get() {
 			tripped.push(label);
@@ -530,7 +564,7 @@ function attachShelfSentinels(shelf: Record<string, unknown>, propsKey: string, 
 	Object.defineProperty(shelf, "__reactFiber$99aa", trap("shelf.__reactFiber$"));
 	Object.defineProperty(shelf, "__reactContainer$99aa", trap("shelf.__reactContainer$"));
 	Object.defineProperty(shelf, "unrelatedField", trap("shelf.unrelatedField"));
-	const shelfProps = shelf[propsKey] as { className?: unknown; children: unknown[] };
+	const shelfProps = Reflect.get(shelf, propsKey) as { className?: unknown; children: unknown[] };
 	Object.defineProperty(shelfProps, "className", trap("shelfProps.className"));
 	const children = shelfProps.children;
 	Object.defineProperty(children, "1", trap("children[1] (footer)"));
@@ -550,6 +584,15 @@ function attachShelfSentinels(shelf: Record<string, unknown>, propsKey: string, 
 	Object.defineProperty(ownRecord, "placement", trap("ownRecord.placement"));
 	Object.freeze(ownRecord.lines);
 	Object.freeze(ownRecord);
+	widgetChild.props.widgets = new Proxy(widgets, {
+		getOwnPropertyDescriptor(target, key) {
+			if (key !== String(ownSlot) && key !== "length") tripped.push(`descriptor of ${String(key)}`);
+			return Reflect.getOwnPropertyDescriptor(target, key);
+		},
+		set() { tripped.push("widgets write"); return false; },
+	});
+	Object.freeze(widgets);
+	Object.freeze(children);
 	Object.freeze(widgetChild.props);
 	Object.freeze(widgetChild);
 	Object.freeze(shelfProps);
@@ -586,7 +629,7 @@ test("T317 同じ棚の自分の位置だけを参照し、前後に空のウィ
 			throw new Error("automatic trigger click is forbidden");
 		};
 	}
-	attachShelfSentinels(targetShelf.shelf as unknown as Record<string, unknown>, targetShelf.propsKey, 2, tripped);
+	attachShelfSentinels(targetShelf.shelf, targetShelf.propsKey, 2, tripped);
 
 	vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
 	dom.advance(60);
@@ -596,4 +639,293 @@ test("T317 同じ棚の自分の位置だけを参照し、前後に空のウィ
 	assert.equal(otherShelf.shelf.querySelectorAll(".pi-quota-bar").length, 0);
 	assert.equal(targetShelf.shelf.querySelectorAll(".pi-quota-bar [data-qb-provider]").length, 4);
 	assert.equal(targetShelf.shelf.querySelector(".extension-widget-content")?.textContent, "step 1\nstep 2");
+});
+
+function detailsShelf(dom = new FakeDom(NOW_AT)) {
+	const controller = dom.createPiWebShelf({ version: "0.22.1", withFooter: true });
+	const { shelf } = controller;
+	const details = buildDetailsTable(SAMPLE_SNAPSHOT, configWith(), NAMES, NOW_AT)!;
+	const install = () => vm.runInNewContext(buildBarScript(), { window: dom.window, document: dom.document });
+	controller.setStatus("command:/quota", details.summary);
+	controller.setWidget(details.key, details.lines);
+	const trigger = shelf.querySelector(".extension-widget-trigger")!;
+	const command = shelf.querySelector(".extension-status-command")!;
+	return { dom, controller, shelf, details, install, trigger, command };
+}
+
+test("T371 スクリプト読込前や表示失敗中に開いた内訳は枠ごと隠し、その後の timeline は開閉できる", () => {
+	for (const timing of ["before", "fallback"]) {
+		const { dom, controller, shelf, details, install, trigger } = detailsShelf();
+		controller.setWidget("timeline", ["entry"]);
+		if (timing === "fallback") {
+			controller.setWidget(details.key, ["broken"]);
+			install();
+			assert.equal(trigger.hasAttribute(HIDDEN), false);
+			assert.equal(shelf.querySelector(".pi-quota-bar"), null);
+		}
+		controller.toggleWidget(details.key);
+		if (timing === "before") install();
+		else controller.setWidget(details.key, details.lines);
+		dom.advance(60);
+		const panel = shelf.querySelector(".extension-widget-panels section.extension-widget-panel")!;
+		assert.equal(panel.id, trigger.getAttribute("aria-controls"));
+		assert.equal(panel.getAttribute("aria-labelledby"), trigger.id);
+		assert.equal(shelf.querySelectorAll(".qb-ring").length, 4);
+		assert.equal(panel.getAttribute(HIDDEN), "1", timing);
+		assert.equal(trigger.getAttribute(HIDDEN), "1", timing);
+		controller.toggleWidget("timeline");
+		dom.advance(60);
+		assert.equal(shelf.querySelector(".extension-widget-panel")?.textContent, "entry");
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 1);
+		assert.equal(trigger.getAttribute(HIDDEN), "1");
+		controller.toggleWidget("timeline");
+		dom.advance(60);
+		assert.equal(shelf.querySelector(".extension-widget-panel"), null);
+		assert.deepEqual(dom.warnings, []);
+	}
+});
+
+test("T372 開いた内訳のパネルを同じ棚で一意に確定できなければ、リングを描いても両方を残す", () => {
+	const cases: Record<string, (panel: FakeNode, trigger: FakeNode) => void> = {
+		missing: (panel) => panel.remove(),
+		duplicate: (panel) => {
+			panel.parentNode!.appendChild(panel.owner.createElement("section")).className = "extension-widget-panel";
+		},
+		nested: (panel) => {
+			const nested = panel.parentNode!.appendChild(panel.owner.createElement("div"));
+			nested.className = "extension-status-shelf";
+			nested.appendChild(panel);
+		},
+		wrongTag: (panel) => { panel.parentNode!.innerHTML = panel.outerHTML.replaceAll("section", "div"); },
+		wrongId: (panel) => { panel.id = "unrelated"; },
+		wrongLabel: (panel) => panel.setAttribute("aria-labelledby", "unrelated"),
+		emptyPanelId: (panel, trigger) => { panel.id = ""; trigger.setAttribute("aria-controls", ""); },
+		emptyTriggerId: (panel, trigger) => { trigger.id = ""; panel.setAttribute("aria-labelledby", ""); },
+		classOnly: (panel, trigger) => { panel.remove(); trigger.setAttribute("aria-expanded", "false"); },
+		ariaOnly: (panel, trigger) => { panel.remove(); trigger.className = "extension-widget-trigger"; },
+	};
+	for (const [label, change] of Object.entries(cases)) {
+		const { controller, shelf, details, install, trigger, dom } = detailsShelf();
+		controller.toggleWidget(details.key);
+		change(shelf.querySelector(".extension-widget-panel")!, trigger);
+		install();
+		assert.equal(shelf.querySelectorAll(".qb-ring").length, 4, label);
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 0, label);
+		assert.deepEqual(dom.warnings, [], label);
+	}
+});
+
+test("T373 破損・不一致・未知の props・重複・描画失敗で印を外し、復旧時だけ戻す。旧形式は対象外", () => {
+	for (const failure of ["table", "summary", "props", "duplicate", "render"]) {
+		const { dom, controller, shelf, details, install, trigger, command } = detailsShelf();
+		controller.toggleWidget(details.key);
+		install();
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 2);
+		const duplicate = dom.createElement("div");
+		duplicate.className = "extension-widget-triggers";
+		const label = failure === "summary" ? "Quota: Claude 90%" : details.summary;
+		if (failure === "table") controller.setWidget(details.key, ["broken"]);
+		if (failure === "summary") controller.setStatus("command:/quota", label);
+		if (failure === "props") Object.defineProperty(shelf, controller.propsKey, { value: {} });
+		if (failure === "duplicate") shelf.appendChild(duplicate);
+		if (failure === "render") {
+			const bar = shelf.querySelector(".pi-quota-bar")!;
+			Object.defineProperty(bar, "innerHTML", { get() { throw new Error("render failed"); } });
+		}
+		dom.mutate();
+		dom.advance(60);
+		assert.equal(command.textContent, label, failure);
+		assert.equal(command.hasAttribute("data-pi-quota-bar"), false, failure);
+		assert.equal(shelf.querySelector(".pi-quota-bar"), null, failure);
+		assert.equal(shelf.querySelector(".extension-widget-trigger"), trigger);
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 0, failure);
+		duplicate.remove();
+		controller.setStatus("command:/quota", details.summary);
+		controller.setWidget(details.key, details.lines);
+		dom.advance(60);
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 2, failure);
+		controller.setStatus("command:/quota", "qb1 lang=en ring=lowest stale=1800 | claude-code n=Claude s=ok t=1765702800 wk=46@1766016000");
+		dom.advance(60);
+		assert.equal(shelf.querySelectorAll(".qb-ring").length, 1);
+		assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 0);
+		assert.deepEqual(dom.warnings, []);
+	}
+});
+
+function checkMarkWrites(): void {
+	const { dom, controller, trigger, details, shelf, install } = detailsShelf();
+	controller.toggleWidget(details.key);
+	const writes: string[] = [];
+	for (const node of [trigger, shelf.querySelector(".extension-widget-panel")!]) {
+		const set = node.setAttribute.bind(node);
+		const remove = node.removeAttribute.bind(node);
+		node.setAttribute = (name, value) => {
+			writes.push(`set ${name} ${value}`);
+			set(name, value);
+			dom.mutateAttribute(node, name);
+		};
+		node.removeAttribute = (name) => {
+			writes.push(`remove ${name}`);
+			remove(name);
+			dom.mutateAttribute(node, name);
+		};
+	}
+	let scans = 0;
+	const query = dom.document.querySelectorAll.bind(dom.document);
+	dom.document.querySelectorAll = (selector) => {
+		if (selector === ".extension-status-item") scans++;
+		return query(selector);
+	};
+	install();
+	dom.advance(200);
+	assert.equal(scans, 1);
+	dom.mutate();
+	dom.advance(200);
+	assert.equal(scans, 2);
+	assert.deepEqual(writes, [`set ${HIDDEN} 1`, `set ${HIDDEN} 1`]);
+	controller.setStatus("command:/quota", undefined);
+	dom.advance(200);
+	assert.equal(scans, 3);
+	assert.deepEqual(writes.slice(2), [`remove ${HIDDEN}`, `remove ${HIDDEN}`]);
+	assert.equal(shelf.querySelectorAll(`[${HIDDEN}]`).length, 0);
+}
+
+function checkMarkFailure(): void {
+	const first = detailsShelf();
+	const second = detailsShelf(first.dom);
+	const set = second.trigger.setAttribute.bind(second.trigger);
+	second.trigger.setAttribute = (name, value) => {
+		if (name === HIDDEN) throw new Error("cannot mark trigger");
+		set(name, value);
+	};
+	first.install();
+	assert.equal(first.dom.document.querySelectorAll(`[${HIDDEN}]`).length, 0);
+	assert.equal(first.command.hasAttribute("data-pi-quota-bar"), false);
+	assert.equal(second.command.hasAttribute("data-pi-quota-bar"), false);
+	second.trigger.setAttribute = set;
+	first.dom.mutate();
+	first.dom.advance(60);
+	assert.equal(first.dom.document.querySelectorAll(`[${HIDDEN}]`).length, 2);
+}
+
+test("T374 消去・作り直し・棚やセッションの交代・例外で印を残さず、同じ状態では書かず再走査しない", () => {
+	checkMarkWrites();
+	checkMarkFailure();
+	const { dom, controller, details, shelf, install, trigger } = detailsShelf();
+	install();
+	assert.equal(trigger.getAttribute(HIDDEN), "1");
+	controller.setWidget(details.key, undefined);
+	// React が別の位置に使い回したノードも、文書内にある限り掃除する。
+	shelf.appendChild(trigger);
+	dom.advance(60);
+	assert.equal(trigger.hasAttribute(HIDDEN), false);
+	controller.setWidget(details.key, details.lines);
+	dom.advance(60);
+	const replacement = shelf.querySelector(".extension-widget-triggers .extension-widget-trigger")!;
+	assert.notEqual(replacement, trigger);
+	assert.equal(replacement.getAttribute(HIDDEN), "1");
+	controller.remove();
+	dom.advance(60);
+	assert.equal(dom.document.querySelectorAll(`[${HIDDEN}]`).length, 0);
+	const next = detailsShelf(dom);
+	next.shelf.appendChild(replacement);
+	dom.advance(60);
+	assert.equal(next.trigger.getAttribute(HIDDEN), "1");
+	assert.equal(replacement.hasAttribute(HIDDEN), false);
+	assert.deepEqual(dom.warnings, []);
+});
+
+test("T375 複数の棚と入れ子でも、描画できた棚のトリガーと対応するパネルだけに印を付ける", () => {
+	const outer = detailsShelf();
+	const nested = detailsShelf(outer.dom);
+	const sibling = detailsShelf(outer.dom);
+	outer.shelf.appendChild(nested.shelf);
+	for (const tab of [outer, nested, sibling]) tab.controller.toggleWidget(tab.details.key);
+	nested.controller.setWidget(nested.details.key, ["broken"]);
+	sibling.controller.setStatus("command:/quota", undefined);
+	outer.install();
+	const marked = () => outer.dom.document.querySelectorAll(`[${HIDDEN}]`);
+	assert.equal(marked().length, 2);
+	assert.equal(outer.trigger.getAttribute(HIDDEN), "1");
+	assert.equal(outer.shelf.querySelector(".extension-widget-panel")?.getAttribute(HIDDEN), "1");
+	for (const tab of [nested, sibling]) assert.equal(tab.shelf.querySelectorAll(`[${HIDDEN}]`).length, 0);
+	outer.controller.setStatus("command:/quota", undefined);
+	nested.controller.setWidget(nested.details.key, nested.details.lines);
+	outer.dom.advance(60);
+	assert.equal(marked().length, 2);
+	assert.ok(marked().every((node) => nested.shelf.contains(node)));
+	assert.equal(nested.trigger.getAttribute(HIDDEN), "1");
+	assert.equal(nested.shelf.querySelector(".extension-widget-panel")?.getAttribute(HIDDEN), "1");
+	assert.deepEqual(outer.dom.warnings, []);
+});
+
+test("T376 印以外のウィジェット変更、イベントの発火や横取り、他の props や Fiber の参照を番兵で検知する", () => {
+	const { dom, shelf, controller, trigger, details, command } = detailsShelf();
+	controller.setWidget("timeline", ["entry"]);
+	controller.toggleWidget(details.key);
+	const panel = shelf.querySelector(".extension-widget-panel")!;
+	const timeline = shelf.querySelectorAll(".extension-widget-trigger")[1]!;
+	const tripped: string[] = [];
+	attachShelfSentinels(shelf, controller.propsKey, 0, tripped);
+	for (const target of [trigger, timeline, panel, dom.document, dom.window]) {
+		for (const method of ["click", "dispatchEvent", "remove", "after", "appendChild"]) {
+			Object.defineProperty(target, method, { value: () => tripped.push(method) });
+		}
+	}
+	const containers = [shelf.querySelector(".extension-widget-panels")!, shelf.querySelector(".extension-widget-triggers")!];
+	const original = containers.map((node) => node.outerHTML);
+	vm.runInNewContext(`"use strict";${buildBarScript()}`, { window: dom.window, document: dom.document });
+	assert.equal(trigger.getAttribute(HIDDEN), "1");
+	assert.equal(panel.getAttribute(HIDDEN), "1");
+	assert.equal(timeline.hasAttribute(HIDDEN), false);
+	assert.equal(dom.events.length, 0);
+	const click = dom.dispatch("click", timeline);
+	assert.equal(click.defaultPrevented, false);
+	assert.equal(click.propagationStopped, false);
+	command.textContent = "unrelated";
+	dom.mutate();
+	dom.advance(60);
+	assert.equal(dom.events.length, 1);
+	assert.deepEqual(containers.map((node) => node.outerHTML), original);
+	assert.equal(shelf.querySelector(".extension-widget-panel"), panel);
+	assert.equal(shelf.querySelector(".extension-widget-trigger"), trigger);
+	assert.deepEqual(dom.warnings, []);
+	assert.deepEqual(tripped, []);
+});
+
+test("T377 内訳を隠しても小窓のホバー・フォーカス・固定・切替・解除・30秒更新を保ち、Esc は見ない", () => {
+	const { dom, controller, shelf, trigger, install } = detailsShelf(new FakeDom(NOW_AT + 30_000));
+	controller.setWidget("timeline", ["entry"]);
+	install();
+	const body = dom.document.querySelector("body")!;
+	const popover = () => dom.document.querySelector("#pi-quota-bar-popover");
+	const claude = shelf.querySelector('[data-qb-provider="claude-code"]')!;
+	const gemini = shelf.querySelector('[data-qb-provider="gemini-app"]')!;
+	assert.equal(trigger.getAttribute(HIDDEN), "1");
+	for (const [enter, leave] of [["mouseover", "mouseout"], ["focusin", "focusout"]]) {
+		dom.dispatch(enter, claude);
+		assert.equal(popover()?.getAttribute("aria-label"), "Claude");
+		dom.dispatch(leave, claude, body);
+		dom.advance(150);
+		assert.equal(popover(), null);
+	}
+	dom.dispatch("click", claude);
+	dom.dispatch("mouseout", claude, body);
+	dom.dispatch("click", shelf.querySelectorAll(".extension-widget-trigger")[1]!);
+	dom.advance(29_699);
+	assert.equal(claude.getAttribute("aria-expanded"), "true");
+	assert.match(popover()!.textContent, /3m ago.*Fable Week72%/);
+	dom.advance(1);
+	assert.match(popover()!.textContent, /4m ago.*Fable Week72%/);
+	dom.dispatch("click", gemini);
+	assert.equal(popover()?.getAttribute("aria-label"), "Gemini");
+	assert.equal(claude.getAttribute("aria-expanded"), "false");
+	dom.dispatch("click", gemini);
+	assert.equal(popover(), null);
+	dom.dispatch("click", claude);
+	assert.ok(popover());
+	dom.dispatch("click", body);
+	assert.equal(popover(), null);
+	assert.equal(trigger.getAttribute(HIDDEN), "1");
+	assert.deepEqual(dom.listenerTypes(), ["click", "focusin", "focusout", "mouseout", "mouseover"]);
 });

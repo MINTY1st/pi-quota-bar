@@ -63,7 +63,11 @@ function assertReadmePiWebAndPrivacy(): void {
 
 	assert.match(piWeb, /immutable/i);
 	assert.match(piWeb, /service worker|sw\.js/i);
-	assert.match(piWeb, /Quota details/);
+	assert.match(piWeb, /only the rings.*`Quota details` button.*open table/i);
+	assert.match(piWeb, /unpatched.*cannot draw rings.*summary.*`Quota details`/i);
+	assert.match(piWeb, /older script.*0\.2\.1.*rings.*`Quota details`/i);
+	assert.match(piWeb, /table.*stays open.*reload/i);
+	assert.doesNotMatch(README, /button remains available while the rings are shown/i);
 	assert.match(piWeb, /Ctrl\+Shift\+R/);
 	assert.match(piWeb, /on disk/i);
 	assert.match(piWeb, /getExtensionStatuses\(\)/);
@@ -75,13 +79,16 @@ function assertReadmePiWebAndPrivacy(): void {
 	assert.match(privacy, /__reactProps\$/);
 	assert.match(privacy, /Quota details/);
 	assert.match(privacy, /Fiber/);
+	assert.match(privacy, /one attribute.*data-pi-quota-bar-hidden/i);
+	assert.match(privacy, /never clicks.*selection/i);
+	assert.match(limitations, /without.*:has\(\).*border/i);
 
 	assert.match(limitations, /__reactProps\$/);
 	assert.match(limitations, /0\.20\.0.*0\.22\.0.*0\.22\.1/s);
 	assert.match(limitations, /Quota details/);
 }
 
-test("T316 README が旧タブ・内訳ボタン・全件フッター・非公開仕様と読取範囲を説明してキー除外を求めず、変更履歴と manifest および lockfile の修正版が一致する", () => {
+test("T316 T381 README はリングのみの表示、旧タブ・復帰・再読込・非公開仕様・読取範囲・全件フッターを説明し、版も一致する", () => {
 	assertReadmePiWebAndPrivacy();
 
 	const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -121,12 +128,13 @@ test("T360 README は推定の根拠・限界・期限、読む診断と控え�
 	assert.ok((README.match(/[\u3040-\u30ff\u4e00-\u9fff]/g) ?? []).length < 40);
 });
 
-test("T361 未公開の変更履歴は推定の 1 項目だけで、パッケージの版は変えない", () => {
+test("T361 Unreleased の節は推定と内訳を隠す変更の 2 項目で、パッケージの版は変えない", () => {
 	const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
 	const first = changelog.split(/^## /m)[1];
 	assert.match(first, /^Unreleased\n/);
-	assert.equal(first.match(/^- /gm)?.length, 1);
+	assert.equal(first.match(/^- /gm)?.length, 2);
 	assert.match(first, /Fable week \(estimate\)/);
+	assert.match(first, /hide.*Quota details.*rings/i);
 	for (const file of ["package.json", "package-lock.json"]) {
 		const manifest = JSON.parse(readFileSync(new URL("../" + file, import.meta.url), "utf8"));
 		assert.equal(manifest.version, "0.2.1");

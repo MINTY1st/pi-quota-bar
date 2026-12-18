@@ -164,3 +164,23 @@ test("T362 検証 CLI は推定の表示・重複防止・パネル・控えを�
 	assert.equal(result.status, 0, result.stdout + result.stderr);
 	assert.deepEqual(result.lines, ["ok sink", "ok extension", "ok cli", "ok patch", "ok browser", "ok secrets", "verify: 6 passed, 0 failed"]);
 });
+
+test("T380 browser は新旧タブの印、開いた表と他ウィジェット、破損・消去後の復帰を検証し、異常なら失敗する", posixOnly, (testContext) => {
+	const { validEvents, makeTabs } = buildReplayFixtures();
+	const stale = makeTabs();
+	stale.cachedTab.shelf.setAttribute("data-pi-quota-bar-hidden", "1");
+	assert.throws(() => verifyBrowserSessions({ breakPending: false }, stale, validEvents, validEvents), /cached.*mark/i);
+	const unmarked = makeTabs();
+	const { dom, shelf } = unmarked.currentTab;
+	const advance = dom.advance.bind(dom);
+	dom.advance = (milliseconds: number) => {
+		advance(milliseconds);
+		shelf.querySelector(".extension-widget-trigger")?.removeAttribute("data-pi-quota-bar-hidden");
+	};
+	assert.throws(() => verifyBrowserSessions({ breakPending: false }, unmarked, validEvents, validEvents), /Quota details trigger/);
+	const normal = verify(testContext, ["run", "browser"]);
+	assert.equal(normal.status, 0, normal.stdout + normal.stderr);
+	const broken = verify(testContext, ["run", "browser"], { PI_QUOTA_BAR_VERIFY_BREAK: "browser" });
+	assert.equal(broken.status, 1);
+	assert.match(broken.stdout, /FAIL browser: .*broken on purpose/);
+});
