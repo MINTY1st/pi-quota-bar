@@ -88,18 +88,19 @@ function assertReadmePiWebAndPrivacy(): void {
 	assert.match(limitations, /Quota details/);
 }
 
-test("T316 T381 README はリングのみの表示、旧タブ・復帰・再読込・非公開仕様・読取範囲・全件フッターを説明し、版も一致する", () => {
+test("T316 T381 T382 README はリングのみの表示、旧タブ・復帰・再読込・非公開仕様・読取範囲・全件フッターを説明し、版も一致する", () => {
 	assertReadmePiWebAndPrivacy();
 
 	const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 	const lockfile = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
-	assert.equal(manifest.version, "0.2.1");
-	assert.equal(lockfile.version, "0.2.1");
-	assert.equal(lockfile.packages[""].version, "0.2.1");
+	assert.equal(manifest.version, "0.2.2");
+	assert.equal(lockfile.version, "0.2.2");
+	assert.equal(lockfile.packages[""].version, "0.2.2");
 
 	const changelogUrl = new URL("../CHANGELOG.md", import.meta.url);
 	assert.equal(existsSync(changelogUrl), true, "CHANGELOG.md が存在する");
 	const changelog = readFileSync(changelogUrl, "utf8");
+	assert.match(changelog, /^## 0\.2\.2$/m);
 	assert.match(changelog, /^## \[?0\.2\.1\]?\b/m);
 	assert.match(changelog, /command:\/quota/);
 	assert.match(changelog, /Quota details/);
@@ -128,15 +129,22 @@ test("T360 README は推定の根拠・限界・期限、読む診断と控え�
 	assert.ok((README.match(/[\u3040-\u30ff\u4e00-\u9fff]/g) ?? []).length < 40);
 });
 
-test("T361 Unreleased の節は推定と内訳を隠す変更の 2 項目で、パッケージの版は変えない", () => {
+test("T361 T383 CHANGELOG の先頭とパッケージの版は 0.2.2 で、リングのみの表示は 0.2.2、推定は 0.2.1 に記載する", () => {
 	const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
-	const first = changelog.split(/^## /m)[1];
-	assert.match(first, /^Unreleased\n/);
-	assert.equal(first.match(/^- /gm)?.length, 2);
-	assert.match(first, /Fable week \(estimate\)/);
+	assert.doesNotMatch(changelog, /^## Unreleased\b/m);
+	const sections = changelog.split(/^## /m).slice(1);
+	const first = sections[0];
+	assert.match(first, /^0\.2\.2\n/);
+	assert.equal(first.match(/^- /gm)?.length, 1);
 	assert.match(first, /hide.*Quota details.*rings/i);
+	assert.doesNotMatch(first, /Fable week \(estimate\)/);
+
+	const previous = sections.find((entry) => /^0\.2\.1\n/.test(entry));
+	assert.ok(previous);
+	assert.equal(previous.match(/^- /gm)?.length, 5);
+	assert.match(previous, /Fable week \(estimate\)/);
 	for (const file of ["package.json", "package-lock.json"]) {
 		const manifest = JSON.parse(readFileSync(new URL("../" + file, import.meta.url), "utf8"));
-		assert.equal(manifest.version, "0.2.1");
+		assert.equal(manifest.version, "0.2.2");
 	}
 });
